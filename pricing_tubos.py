@@ -6,6 +6,123 @@ PRECIO_METRO_VARILLA_PIE = 14500.0  # Varilla Lisa 1/2" SAE 1020
 DIAMETRO_VARILLA_M = 0.0127         # 12.7 mm (1/2")
 COSTO_SOLDADURA_UNION_T = 15000.0   # 1 unión adicional en T
 COSTO_SOLDADURA_PUNTO_PIE = 9000.0  # Por punto de soldadura en pie de amigo (2 puntos = $18.000)
+COSTO_ROLADO_TUBO = 30000.0         # Valor fijo por tubo/tramo con rolado (ángulo != 0° y != 90°, o Cuello de ganso U)
+
+
+def es_tramo_cuello_ganso(tramo: dict) -> bool:
+    if not isinstance(tramo, dict):
+        return False
+    tipo = str(tramo.get("tipoCurva") or tramo.get("tipo_curva") or "").strip().lower()
+    return tipo in ("cuello_ganso", "cuello_de_ganso", "cuello_ganzo", "u", "ganzo", "ganso")
+
+
+def calcular_longitud_desarrollada_tramo_cm(tramo: dict) -> float:
+    """
+    Calcula la longitud real desarrollada en cm de un tramo tubular.
+    - Para 'cuello_ganso' (curva en U): alto_recto + (pi * ancho_curva / 2) + extension_final.
+    - Para tramos estándar: alto / longitud / largo.
+    """
+    if not isinstance(tramo, dict):
+        return 0.0
+
+    if es_tramo_cuello_ganso(tramo):
+        try:
+            alto_recto = float(
+                tramo.get("altoRectoCm")
+                if tramo.get("altoRectoCm") not in (None, "")
+                else (
+                    tramo.get("alto_recto_cm")
+                    if tramo.get("alto_recto_cm") not in (None, "")
+                    else (tramo.get("alto") or tramo.get("longitud") or 0)
+                )
+            )
+        except (ValueError, TypeError):
+            alto_recto = 0.0
+
+        try:
+            ancho_curva = float(
+                tramo.get("anchoCurvaCm")
+                if tramo.get("anchoCurvaCm") not in (None, "")
+                else (
+                    tramo.get("ancho_curva_cm")
+                    if tramo.get("ancho_curva_cm") not in (None, "")
+                    else 30.0
+                )
+            )
+        except (ValueError, TypeError):
+            ancho_curva = 30.0
+
+        try:
+            extension_final = float(
+                tramo.get("extensionFinalCm")
+                if tramo.get("extensionFinalCm") not in (None, "")
+                else (tramo.get("extension_final_cm") or 0.0)
+            )
+        except (ValueError, TypeError):
+            extension_final = 0.0
+
+        alto_recto = max(0.0, alto_recto)
+        ancho_curva = max(0.0, ancho_curva)
+        extension_final = max(0.0, extension_final)
+        curva_u_cm = (math.pi * ancho_curva) / 2.0
+        return round(alto_recto + curva_u_cm + extension_final, 2)
+
+    try:
+        lon = float(tramo.get("alto") or tramo.get("longitud") or tramo.get("largo") or 0.0)
+    except (ValueError, TypeError):
+        lon = 0.0
+    return max(0.0, lon)
+
+
+def tramo_requiere_rolado(tramo: dict, es_brazo: bool = False) -> tuple[bool, str]:
+    """
+    Determina si un tramo/tubo requiere cobro de rolado ($30.000 COP):
+    - Activo si tipoCurva es 'cuello_ganso' (curva en U).
+    - Activo si su ángulo es diferente de 0° y diferente de ±90° (basta 1° de variación).
+    """
+    if not isinstance(tramo, dict):
+        return False, ""
+
+    if es_tramo_cuello_ganso(tramo):
+        try:
+            ancho = float(tramo.get("anchoCurvaCm") or tramo.get("ancho_curva_cm") or 30.0)
+        except (ValueError, TypeError):
+            ancho = 30.0
+        return True, f"Cuello de ganso U (ancho {ancho:g} cm)"
+
+    ang_raw = tramo.get("angulo")
+    if ang_raw is None or ang_raw == "":
+        ang = 0.0 if es_brazo else 90.0
+    else:
+        try:
+            ang = float(ang_raw)
+        except (ValueError, TypeError):
+            ang = 0.0 if es_brazo else 90.0
+
+    ang_abs = abs(ang)
+    if ang_abs > 1e-6 and abs(ang_abs - 90.0) > 1e-6:
+        return True, f"{ang:g}°"
+
+    return False, ""
+
+
+def calcular_rolado_tramos(tramos: list, es_brazo: bool = False) -> list[dict]:
+    """
+    Genera los ítems fijos de rolado ($30.000 COP por tubo/tramo) para Postes y Brazos.
+    """
+    items_rolado = []
+    for idx, tramo in enumerate(list(tramos or []), start=1):
+        requiere, motivo = tramo_requiere_rolado(tramo, es_brazo=es_brazo)
+        if requiere:
+            items_rolado.append({
+                "id": f"rolado_tramo_{idx}",
+                "nombre": f"Rolado de tubo - Tramo {idx} ({motivo})",
+                "cantidad": 1,
+                "costo_unitario": COSTO_ROLADO_TUBO,
+                "total_item": COSTO_ROLADO_TUBO,
+                "es_fijo": True,
+            })
+    return items_rolado
 
 
 def _buscar_tubo_bd(tubo_id, db: Session):
@@ -81,10 +198,7 @@ def calcular_area_postes(tramos: list, db: Session, params: dict = None) -> tupl
 
     for idx, tramo in enumerate(tramos_lista):
         tubo_id = tramo.get("tuboId") or tramo.get("tubo_id")
-        try:
-            alto_cm = float(tramo.get("alto") or tramo.get("longitud") or tramo.get("largo") or 0)
-        except (ValueError, TypeError):
-            alto_cm = 0.0
+        alto_cm = calcular_longitud_desarrollada_tramo_cm(tramo)
 
         tubo = _buscar_tubo_bd(tubo_id, db)
         ultimo_tubo_obj = tubo or ultimo_tubo_obj

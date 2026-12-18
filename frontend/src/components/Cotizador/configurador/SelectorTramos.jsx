@@ -1,24 +1,14 @@
 import React from 'react';
-import { Plus, Trash2, RotateCw, ArrowUpRight, ArrowRight, ArrowDownRight, ArrowUp, ArrowDown } from 'lucide-react';
-
-const formatearPulgadas = (val) => {
-  const num = parseFloat(val);
-  if (isNaN(num)) return '';
-
-  const equivalencias = {
-    0.5: '1/2"',
-    0.875: '7/8"',
-    1.0: '1"',
-    1.25: '1 1/4"',
-    1.5: '1 1/2"',
-    2.0: '2"',
-    2.5: '2 1/2"',
-    3.0: '3"',
-    4.0: '4"'
-  };
-
-  return equivalencias[num] || `${num}"`;
-};
+import { Plus, Trash2, RotateCw, ArrowUpRight, ArrowRight, ArrowDownRight, ArrowUp, ArrowDown, Ruler } from 'lucide-react';
+import {
+  formatearPulgadas,
+  esTramoCuelloGanso,
+  obtenerAnguloTramo,
+  calcularDesarrolloTramo,
+  evaluarRoladoTramo,
+  calcularDesarrolloTotalTramos,
+  COSTO_ROLADO_TUBO
+} from '../../../utils/geometriaTubos';
 
 export default function SelectorTramos({ 
   params = {}, 
@@ -56,10 +46,42 @@ export default function SelectorTramos({
             const numVal = valor === '' ? '' : Number(valor);
             tramoActualizado.alto = numVal;
             tramoActualizado.longitud = numVal;
+            if (esTramoCuelloGanso(tramoActualizado)) {
+              tramoActualizado.altoRectoCm = numVal;
+            }
+          }
+
+          if (campo === 'altoRectoCm') {
+            const numVal = valor === '' ? '' : Number(valor);
+            tramoActualizado.altoRectoCm = numVal;
+            tramoActualizado.alto = numVal;
+            tramoActualizado.longitud = numVal;
+          }
+
+          if (campo === 'anchoCurvaCm') {
+            tramoActualizado.anchoCurvaCm = valor === '' ? '' : Number(valor);
+          }
+
+          if (campo === 'extensionFinalCm') {
+            tramoActualizado.extensionFinalCm = valor === '' ? '' : Number(valor);
+          }
+
+          if (campo === 'tipoCurva') {
+            tramoActualizado.tipoCurva = valor;
+            if (valor === 'cuello_ganso') {
+              const altoBase = t.altoRectoCm ?? t.alto ?? t.longitud ?? 150;
+              tramoActualizado.altoRectoCm = altoBase;
+              tramoActualizado.alto = altoBase;
+              tramoActualizado.longitud = altoBase;
+              tramoActualizado.anchoCurvaCm = t.anchoCurvaCm ?? 30;
+              tramoActualizado.extensionFinalCm = t.extensionFinalCm ?? 0;
+            } else if (t.angulo === undefined || t.angulo === null || t.angulo === '') {
+              tramoActualizado.angulo = esBrazo ? 0 : 90;
+            }
           }
           
           if (campo === 'angulo') {
-            tramoActualizado.angulo = valor === '' ? 0 : Number(valor);
+            tramoActualizado.angulo = valor === '' ? '' : Number(valor);
           }
 
           if (campo === 'forma') {
@@ -244,11 +266,17 @@ export default function SelectorTramos({
   const agregarTramo = () => {
     const ultimoTramo = tramos[tramos.length - 1] || tramos[0] || {};
     const formaHeredada = (esBrazo ? (params.forma || ultimoTramo.forma) : ultimoTramo.forma) || ultimoTramo.tipo || 'redondo';
+    const altoDefecto = esBrazo ? 40 : 150;
+    const anguloDefecto = esBrazo ? 0 : 90;
     const nuevo = {
       id: Date.now(),
-      alto: 40,
-      longitud: 40,
-      angulo: 0,
+      alto: altoDefecto,
+      longitud: altoDefecto,
+      angulo: anguloDefecto,
+      tipoCurva: 'angulo',
+      altoRectoCm: altoDefecto,
+      anchoCurvaCm: 30,
+      extensionFinalCm: 0,
       tuboId: (esBrazo ? (params.tuboId || ultimoTramo.tuboId) : ultimoTramo.tuboId) || '',
       forma: formaHeredada,
       tipo: formaHeredada,
@@ -447,7 +475,10 @@ export default function SelectorTramos({
       <div className="space-y-3">
         {tramos.map((tramo, idx) => {
           const tubosOpciones = obtenerTubosFiltrados(tramo.forma);
-          const anguloVal = Number(tramo.angulo ?? 0);
+          const esCuelloGanso = !esBrazo && esTramoCuelloGanso(tramo);
+          const anguloVal = obtenerAnguloTramo(tramo, esBrazo);
+          const devTramo = calcularDesarrolloTramo(tramo);
+          const roladoInfo = evaluarRoladoTramo(tramo, esBrazo);
 
           return (
             <div 
@@ -513,107 +544,269 @@ export default function SelectorTramos({
                 </div>
               )}
 
-              {/* Longitud */}
-              <div className="pt-1 border-t border-slate-200/60 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-semibold text-slate-600">
-                    Longitud del Tramo (cm):
+              {/* Selector de Tipo de Curva en Postes: Ángulo Vectorial vs Cuello de ganso (U) */}
+              {!esBrazo && (
+                <div className="pt-1 border-t border-slate-200/60 space-y-1.5">
+                  <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">
+                    Tipo de Tramo / Curva
                   </label>
-                  <input
-                    type="number"
-                    value={tramo.alto ?? tramo.longitud ?? ''}
-                    onChange={e => actualizarTramo(tramo.id, 'alto', e.target.value)}
-                    className="w-20 text-right bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
-                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => actualizarTramo(tramo.id, 'tipoCurva', 'angulo')}
+                      className={`p-1.5 rounded-lg text-[10px] font-semibold border transition text-center ${
+                        !esCuelloGanso
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      Recto / Inclinado (°)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => actualizarTramo(tramo.id, 'tipoCurva', 'cuello_ganso')}
+                      className={`p-1.5 rounded-lg text-[10px] font-semibold border transition text-center ${
+                        esCuelloGanso
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      Cuello de ganso (U)
+                    </button>
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min="10"
-                  max="250"
-                  step="5"
-                  value={tramo.alto ?? tramo.longitud ?? 40}
-                  onChange={e => actualizarTramo(tramo.id, 'alto', e.target.value)}
-                  className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
-                />
-              </div>
+              )}
 
-              {/* Ángulo */}
-              {esBrazo && (
-                <div className="pt-2 border-t border-slate-200/60 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-semibold text-slate-600 flex items-center gap-1">
-                      <RotateCw size={11} className="text-amber-500" /> Dirección / Ángulo (°):
-                    </label>
+              {esCuelloGanso ? (
+                /* CONTROLES PARAMÉTRICOS CUELLO DE GANSO (U) */
+                <div className="pt-2 border-t border-indigo-200/70 space-y-2.5 bg-indigo-50/50 p-2.5 rounded-lg border border-indigo-100">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-semibold text-slate-700">
+                        Alto recto antes de la curva (cm):
+                      </label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="600"
+                        value={tramo.altoRectoCm ?? tramo.alto ?? ''}
+                        onChange={e => actualizarTramo(tramo.id, 'altoRectoCm', e.target.value)}
+                        className="w-20 text-right bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
+                      />
+                    </div>
                     <input
-                      type="number"
-                      value={tramo.angulo ?? 0}
-                      onChange={e => actualizarTramo(tramo.id, 'angulo', e.target.value)}
-                      className="w-20 text-right bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs outline-none focus:ring-2 focus:ring-amber-500 font-bold"
+                      type="range"
+                      min="10"
+                      max="400"
+                      step="5"
+                      value={tramo.altoRectoCm ?? tramo.alto ?? 150}
+                      onChange={e => actualizarTramo(tramo.id, 'altoRectoCm', e.target.value)}
+                      className="w-full h-1.5 bg-indigo-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
                     />
                   </div>
 
-                  <div className="grid grid-cols-5 gap-1">
-                    <button
-                      type="button"
-                      onClick={() => actualizarTramo(tramo.id, 'angulo', 90)}
-                      className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
-                        anguloVal === 90 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <ArrowUp size={12} />
-                      <span>90° Arriba</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => actualizarTramo(tramo.id, 'angulo', 45)}
-                      className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
-                        anguloVal === 45 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <ArrowUpRight size={12} />
-                      <span>45°</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => actualizarTramo(tramo.id, 'angulo', 0)}
-                      className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
-                        anguloVal === 0 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <ArrowRight size={12} />
-                      <span>0° Recto</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => actualizarTramo(tramo.id, 'angulo', -45)}
-                      className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
-                        anguloVal === -45 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <ArrowDownRight size={12} />
-                      <span>-45°</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => actualizarTramo(tramo.id, 'angulo', -90)}
-                      className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
-                        anguloVal === -90 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <ArrowDown size={12} />
-                      <span>-90° Abajo</span>
-                    </button>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-semibold text-slate-700">
+                        Ancho de la curva / U (cm):
+                      </label>
+                      <input
+                        type="number"
+                        min="8"
+                        max="150"
+                        value={tramo.anchoCurvaCm ?? 30}
+                        onChange={e => actualizarTramo(tramo.id, 'anchoCurvaCm', e.target.value)}
+                        className="w-20 text-right bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min="10"
+                      max="120"
+                      step="2"
+                      value={tramo.anchoCurvaCm ?? 30}
+                      onChange={e => actualizarTramo(tramo.id, 'anchoCurvaCm', e.target.value)}
+                      className="w-full h-1.5 bg-indigo-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+                    />
                   </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-semibold text-slate-700">
+                        Extensión final en bajada (cm):
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="400"
+                        value={tramo.extensionFinalCm ?? 0}
+                        onChange={e => actualizarTramo(tramo.id, 'extensionFinalCm', e.target.value)}
+                        className="w-20 text-right bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="200"
+                      step="5"
+                      value={tramo.extensionFinalCm === '' || tramo.extensionFinalCm === undefined ? 0 : tramo.extensionFinalCm}
+                      onChange={e => actualizarTramo(tramo.id, 'extensionFinalCm', e.target.value)}
+                      className="w-full h-1.5 bg-indigo-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+                    />
+                  </div>
+
+                  <div className="bg-white border border-indigo-200 rounded-lg p-2 text-[10px] text-indigo-900 space-y-0.5">
+                    <div className="flex items-center justify-between font-bold">
+                      <span className="flex items-center gap-1">
+                        <Ruler size={11} className="text-indigo-600" />
+                        Largo total desarrollado:
+                      </span>
+                      <span className="font-mono text-indigo-700">
+                        {devTramo.largoDesarrolladoCm} cm ({devTramo.largoDesarrolladoM} m)
+                      </span>
+                    </div>
+                    <p className="text-[9px] text-slate-500 font-mono">
+                      Recto {devTramo.altoRectoCm} + Curva U (π×{devTramo.anchoCurvaCm}/2 = {devTramo.arcoUCm}) + Bajada {devTramo.extensionFinalCm} cm
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Longitud */}
+                  <div className="pt-1 border-t border-slate-200/60 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-semibold text-slate-600">
+                        Longitud del Tramo (cm):
+                      </label>
+                      <input
+                        type="number"
+                        value={tramo.alto ?? tramo.longitud ?? ''}
+                        onChange={e => actualizarTramo(tramo.id, 'alto', e.target.value)}
+                        className="w-20 text-right bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min="10"
+                      max={esBrazo ? '250' : '600'}
+                      step="5"
+                      value={tramo.alto ?? tramo.longitud ?? (esBrazo ? 40 : 150)}
+                      onChange={e => actualizarTramo(tramo.id, 'alto', e.target.value)}
+                      className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                    />
+                  </div>
+
+                  {/* Ángulo (habilitado igual en Postes y Brazos) */}
+                  <div className="pt-2 border-t border-slate-200/60 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-semibold text-slate-600 flex items-center gap-1">
+                        <RotateCw size={11} className="text-amber-500" /> Dirección / Ángulo (°):
+                      </label>
+                      <input
+                        type="number"
+                        value={tramo.angulo !== undefined && tramo.angulo !== null ? tramo.angulo : anguloVal}
+                        onChange={e => actualizarTramo(tramo.id, 'angulo', e.target.value)}
+                        className="w-20 text-right bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs outline-none focus:ring-2 focus:ring-amber-500 font-bold"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-5 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => actualizarTramo(tramo.id, 'angulo', 90)}
+                        className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
+                          anguloVal === 90 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <ArrowUp size={12} />
+                        <span>90° Arriba</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => actualizarTramo(tramo.id, 'angulo', 45)}
+                        className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
+                          anguloVal === 45 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <ArrowUpRight size={12} />
+                        <span>45°</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => actualizarTramo(tramo.id, 'angulo', 0)}
+                        className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
+                          anguloVal === 0 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <ArrowRight size={12} />
+                        <span>0° Recto</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => actualizarTramo(tramo.id, 'angulo', -45)}
+                        className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
+                          anguloVal === -45 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <ArrowDownRight size={12} />
+                        <span>-45°</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => actualizarTramo(tramo.id, 'angulo', -90)}
+                        className={`p-1.5 rounded text-[10px] flex flex-col items-center justify-center gap-0.5 border transition ${
+                          anguloVal === -90 ? 'bg-amber-500 text-white border-amber-600 font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <ArrowDown size={12} />
+                        <span>-90° Abajo</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* Aviso automático de Rolado ($30.000 COP) */}
+              {roladoInfo.requiereRolado && (
+                <div className="flex items-center justify-between bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-[10px] text-amber-800 font-semibold">
+                  <span>Rolado de tubo ({roladoInfo.motivo})</span>
+                  {!modoCliente && (
+                    <span className="font-mono font-bold text-amber-900">
+                      + ${COSTO_ROLADO_TUBO.toLocaleString('es-CO')}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
       </div>
+
+      {/* Resumen en tiempo real del desarrollo total del poste */}
+      {!esBrazo && tramos.length > 0 && (() => {
+        const tot = calcularDesarrolloTotalTramos(tramos);
+        const cantRolados = tramos.filter(t => evaluarRoladoTramo(t, false).requiereRolado).length;
+        return (
+          <div className="bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-[10px] text-slate-700 space-y-1">
+            <div className="flex items-center justify-between font-bold">
+              <span>Desarrollo total tubería ({tramos.length} {tramos.length === 1 ? 'tramo' : 'tramos'}):</span>
+              <span className="font-mono text-blue-700">{tot.totalCm} cm ({tot.totalM} m)</span>
+            </div>
+            {cantRolados > 0 && (
+              <div className="flex items-center justify-between text-amber-700 font-semibold">
+                <span>Rolado automático ({cantRolados} {cantRolados === 1 ? 'tubo' : 'tubos'}):</span>
+                {!modoCliente && (
+                  <span className="font-mono">+ ${(cantRolados * COSTO_ROLADO_TUBO).toLocaleString('es-CO')} COP</span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <button
         type="button"

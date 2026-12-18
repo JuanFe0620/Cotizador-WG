@@ -10,6 +10,8 @@
  *   2. Accesorio Videoportero en Punta de Brazo (+ $45.000)
  */
 
+import { calcularRoladoTramos, calcularDesarrolloTramo } from './geometriaTubos';
+
 export const TIPOS_BRAZO = {
   SIMPLE_L: 'SIMPLE_L',
   T: 'T'
@@ -77,7 +79,7 @@ export function calcularCostosBrazoParametrico(
   let longitudTotalTubosCm = 0;
 
   tramos.forEach((tramo) => {
-    const lonCm = Math.max(0, parseFloat(tramo.alto ?? tramo.longitud ?? 60) || 0);
+    const lonCm = calcularDesarrolloTramo(tramo).largoDesarrolladoCm || Math.max(0, parseFloat(tramo.alto ?? tramo.longitud ?? 60) || 0);
     const tuboObj = resolverTubo(tramo.tuboId || tramo.tubo_id || params.tuboId, tramo);
     const precioTira6m = parseFloat(tuboObj.precio_tira_6m || tuboObj.precio || 40000);
     costoTubosBase += (precioTira6m / 600.0) * lonCm * 2.0;
@@ -141,10 +143,14 @@ export function calcularCostosBrazoParametrico(
   const costoBujePunta = buscarPrecioBuje(bujeFinalRef) * cantidadPunta;
   const costoBujesYPlatinasTotal = costoBujeBase + costoBujePunta;
 
-  // Elementos adicionales por checkbox: Caperuza (+$25.000) y Videoportero (+$45.000)
+  // Elementos adicionales por checkbox: Caperuza (+$25.000) y Videoportero (+$45.000) + Rolado ($30.000/tramo)
   const costoCaperuza = tieneCaperuza ? PRECIO_CAPERUZA_EMBELLECEDORA : 0;
   const costoVideoportero = tieneVideoportero ? PRECIO_ACCESORIO_VIDEOPORTERO : 0;
-  const costoAdicionalesBrazo = costoCaperuza + costoVideoportero;
+  const { costoRoladoTotal } = calcularRoladoTramos(tramos, true);
+  const costoAdicionalesBrazo = costoCaperuza + costoVideoportero + costoRoladoTotal;
+  const totalEstimado = Math.round(
+    costoTubosVenta + costoVarillaVenta + costoSoldaduraVenta + costoBujesYPlatinasTotal + costoAdicionalesBrazo
+  );
 
   return {
     tipoBrazo: esBrazoT ? 'T' : 'SIMPLE_L',
@@ -161,6 +167,8 @@ export function calcularCostosBrazoParametrico(
     costoBujesYPlatinasTotal: Math.round(costoBujesYPlatinasTotal),
     costoCaperuza,
     costoVideoportero,
-    costoAdicionalesBrazo
+    costoRoladoTotal,
+    costoAdicionalesBrazo,
+    total: totalEstimado
   };
 }

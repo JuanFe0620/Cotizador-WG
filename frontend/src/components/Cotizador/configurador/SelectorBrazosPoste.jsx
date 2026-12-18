@@ -81,7 +81,7 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
 
   const brazosAgregados = params.brazosAdicionales || params.brazos || [];
 
-  const crearObjetoBrazo = (objBrazo, alt, rot) => {
+  const crearObjetoBrazo = (objBrazo, alt, rot, esAuto = false) => {
     let rutaGlb = objBrazo.archivo_glb || objBrazo.archivoGlb || objBrazo.glb || '';
     if (rutaGlb.startsWith('/models/')) {
       rutaGlb = rutaGlb.replace('/models/', '');
@@ -90,11 +90,13 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
     const altNum = parseFloat(alt) || 0;
     const rotNum = parseFloat(rot) || 0;
     const cfg = objBrazo.configuracion || {};
+    const uidVal = String(objBrazo.uid ?? (objBrazo.esPersonalizado ? `guardado_${objBrazo.id}` : (objBrazo.id ?? objBrazo.codigo)));
 
     if (objBrazo.esPersonalizado || (Array.isArray(objBrazo.tramos) && objBrazo.tramos.length > 0)) {
       return {
         ...cfg,
-        id: objBrazo.uid || `guardado_${objBrazo.id}`,
+        id: uidVal,
+        uid: uidVal,
         brazoGuardadoId: objBrazo.id,
         esPersonalizado: true,
         nombre: objBrazo.nombre || 'Brazo Personalizado',
@@ -110,12 +112,15 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
         altura: altNum,
         rotacionDeg: rotNum,
         rotacion: rotNum,
-        precio: parseFloat(objBrazo.costo_total ?? objBrazo.precio) || 0
+        precio: parseFloat(objBrazo.costo_total ?? objBrazo.precio) || 0,
+        _autoInicial: esAuto
       };
     }
 
     return {
       id: objBrazo.id ?? objBrazo.codigo,
+      uid: uidVal,
+      codigo: objBrazo.codigo || '',
       esPersonalizado: false,
       nombre: objBrazo.nombre || 'Brazo Salida',
       archivo_glb: rutaGlb,
@@ -125,8 +130,52 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
       altura: altNum, // Clave fallback de respaldo
       rotacionDeg: rotNum,
       rotacion: rotNum,
-      precio: parseFloat(objBrazo.precio) || 0
+      precio: parseFloat(objBrazo.precio) || 0,
+      _autoInicial: esAuto
     };
+  };
+
+  const handleCambiarSelectPrincipal = (nuevoUid) => {
+    setBrazoSeleccionadoId(nuevoUid);
+    const objBrazo = brazosDisponibles.find(
+      (b) => String(b.uid ?? b.id ?? b.codigo) === String(nuevoUid)
+    );
+    if (!objBrazo) return;
+
+    // Si solo hay un brazo auto-montado al activar el checkbox, reemplazarlo inmediatamente
+    if (brazosAgregados.length === 1 && brazosAgregados[0]?._autoInicial) {
+      const actual = brazosAgregados[0];
+      const altActual = actual.alturaAnclajeCm ?? actual.alturaAnclaje ?? actual.altura ?? alturaAnclaje;
+      const rotActual = actual.rotacionDeg ?? actual.rotacion ?? rotacion;
+      const reemplazo = crearObjetoBrazo(objBrazo, altActual, rotActual, true);
+      const nuevaLista = [reemplazo];
+      setParams((prev) => ({
+        ...prev,
+        incluirBrazoPoste: true,
+        brazosAdicionales: nuevaLista,
+        brazos: nuevaLista,
+      }));
+    }
+  };
+
+  const handleCambiarTipoBrazoMontado = (index, nuevoUid) => {
+    const objBrazo = brazosDisponibles.find(
+      (b) => String(b.uid ?? b.id ?? b.codigo) === String(nuevoUid)
+    );
+    if (!objBrazo) return;
+
+    const nuevaLista = brazosAgregados.map((item, idx) => {
+      if (idx !== index) return item;
+      const altActual = item.alturaAnclajeCm ?? item.alturaAnclaje ?? item.altura ?? 150;
+      const rotActual = item.rotacionDeg ?? item.rotacion ?? 0;
+      return crearObjetoBrazo(objBrazo, altActual, rotActual, false);
+    });
+
+    setParams((prev) => ({
+      ...prev,
+      brazosAdicionales: nuevaLista,
+      brazos: nuevaLista,
+    }));
   };
 
   const handleToggleIncluir = async (e) => {
@@ -141,7 +190,10 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
 
       let nuevaListaBrazos = [...brazosAgregados];
       if (nuevaListaBrazos.length === 0 && listaBD.length > 0) {
-        nuevaListaBrazos.push(crearObjetoBrazo(listaBD[0], alturaAnclaje, rotacion));
+        const objSeleccionado = listaBD.find(
+          (b) => String(b.uid ?? b.id ?? b.codigo) === String(brazoSeleccionadoId)
+        ) || listaBD[0];
+        nuevaListaBrazos.push(crearObjetoBrazo(objSeleccionado, alturaAnclaje, rotacion, true));
       }
 
       setParams((prev) => ({
@@ -169,9 +221,12 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
 
     if (!objBrazo) return;
 
-    // Se construye tomando el valor actual de los inputs
-    const nuevoBrazo = crearObjetoBrazo(objBrazo, alturaAnclaje, rotacion);
-    const nuevaLista = [...brazosAgregados, nuevoBrazo];
+    // Se construye tomando el valor actual de los inputs y desmarca autoInicial en los existentes
+    const nuevoBrazo = crearObjetoBrazo(objBrazo, alturaAnclaje, rotacion, false);
+    const nuevaLista = [
+      ...brazosAgregados.map(b => ({ ...b, _autoInicial: false })),
+      nuevoBrazo
+    ];
 
     setParams((prev) => ({
       ...prev,
@@ -247,7 +302,7 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
 
             <select
               value={brazoSeleccionadoId}
-              onChange={(e) => setBrazoSeleccionadoId(e.target.value)}
+              onChange={(e) => handleCambiarSelectPrincipal(e.target.value)}
               disabled={cargando || brazosDisponibles.length === 0}
               className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-800 outline-none focus:ring-2 focus:ring-blue-500 font-medium text-xs disabled:bg-slate-100"
             >
@@ -347,9 +402,26 @@ export default function SelectorBrazosPoste({ params = {}, setParams, accesorios
                     className="bg-white p-2 rounded-lg border border-slate-200 text-[11px] space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-800 truncate">
-                        {item.esPersonalizado ? `★ ${item.nombre}` : item.nombre}
-                      </span>
+                      {brazosDisponibles.length > 0 ? (
+                        <select
+                          value={String(item.uid ?? (item.esPersonalizado ? `guardado_${item.brazoGuardadoId ?? item.id}` : (item.id ?? item.codigo ?? '')))}
+                          onChange={(e) => handleCambiarTipoBrazoMontado(idx, e.target.value)}
+                          className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded px-1.5 py-1 text-[11px] font-semibold text-slate-800 outline-none focus:ring-1 focus:ring-blue-500"
+                        >
+                          {brazosDisponibles.map((b) => {
+                            const val = String(b.uid ?? b.id ?? b.codigo);
+                            return (
+                              <option key={val} value={val}>
+                                {b.esPersonalizado ? `★ ${b.nombre}` : b.nombre}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      ) : (
+                        <span className="font-semibold text-slate-800 truncate">
+                          {item.esPersonalizado ? `★ ${item.nombre}` : item.nombre}
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleEliminarBrazo(idx)}

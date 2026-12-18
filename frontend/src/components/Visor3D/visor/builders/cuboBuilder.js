@@ -41,7 +41,12 @@ export function construirCuboPoste({ loader, limitesTramos, matGenerico, scene, 
 
         // Posicionar en la parte superior del tramo correspondiente
         const altoAncla = sizeCubo.y * escalaY;
-        cuboModel.position.set(0, altoPuntoMaximo - altoAncla, 0);
+        const pFin = tramoActual.puntoFin || new THREE.Vector3(0, altoPuntoMaximo, 0);
+        const dirFin = (tramoActual.dirFin || new THREE.Vector3(0, 1, 0)).clone().normalize();
+        cuboModel.position.copy(pFin).addScaledVector(dirFin, -altoAncla);
+        if (dirFin.lengthSq() > 0.001) {
+          cuboModel.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirFin);
+        }
 
         cuboModel.traverse((child) => {
           if (child.isMesh) {

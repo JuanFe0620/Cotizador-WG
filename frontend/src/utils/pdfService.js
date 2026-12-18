@@ -1,5 +1,12 @@
 import jsPDF from 'jspdf';
 import { construirPaginaPlanoCAD } from '/src/components/Visor3D/visor/builders/generadorPlanoCAD.js';
+import {
+  esTramoCuelloGanso,
+  obtenerAnguloTramo,
+  calcularDesarrolloTramo,
+  calcularDesarrolloTotalTramos,
+  evaluarRoladoTramo
+} from '/src/utils/geometriaTubos.js';
 
 // Limpieza de caracteres incompatibles con fuentes estándar de jsPDF
 export const limpiarTextoTipografico = (texto) => {
@@ -426,30 +433,33 @@ export const exportarPdfTecnico = async ({
         const paramsItem = item.params || item.configuracion || {};
         const esBrazoT = paramsItem.tipoBrazo === 'T' || paramsItem.tipoBrazo === 'T_BILATERAL';
         const lonTravesanoCm = esBrazoT ? (parseFloat(paramsItem.longitudTravesanoT ?? 50) || 0) : 0;
-        const desarrolloTramosCm = tramos.reduce((acc, tr) => acc + (parseFloat(tr.alto ?? tr.longitud ?? 0) || 0), 0);
-        const desarrolloTotalCm = desarrolloTramosCm + lonTravesanoCm;
+        const desarrolloTramosCm = tramos.reduce((acc, tr) => acc + calcularDesarrolloTramo(tr).largoDesarrolladoCm, 0);
+        const desarrolloTotalCm = Number((desarrolloTramosCm + lonTravesanoCm).toFixed(2));
         const desarrolloTotalM = (desarrolloTotalCm / 100).toFixed(2);
         const cantidadDobleces = tramos.slice(1).filter(tr => Number(tr.angulo ?? 0) !== 0).length;
+        const cantRolados = tramos.filter(tr => evaluarRoladoTramo(tr, true).requiereRolado).length;
 
         drawSpecRow("• Tubo Base:", detTuboBase);
 
         const extrasBrazo = [
           esBrazoT ? `Brazo en T (Travesaño ${lonTravesanoCm} cm)` : null,
-          paramsItem.conPieDeAmigo ? 'Con Pie de Amigo' : null
+          paramsItem.conPieDeAmigo ? 'Con Pie de Amigo' : null,
+          cantRolados > 0 ? `Rolado en ${cantRolados} ${cantRolados === 1 ? 'tramo' : 'tramos'}` : null
         ].filter(Boolean).join(' | ');
         const textoDesarrollo = `${desarrolloTotalCm} cm (${desarrolloTotalM} m) | ${cantidadDobleces} ${cantidadDobleces === 1 ? 'doblez' : 'dobleces'}${extrasBrazo ? ' | ' + extrasBrazo : ''}.`;
         drawSpecRow("• Desarrollo:", textoDesarrollo);
 
         if (tramos.length > 0) {
           const pasosSecuencia = tramos.map((tr, tIdx) => {
-            const lonCm = parseFloat(tr.alto ?? tr.longitud ?? 0) || 0;
-            const ang = tr.angulo !== undefined && tr.angulo !== '' ? Number(tr.angulo) : 0;
-            const angTxt = ang === 0 ? '0° recto' : `${ang}°`;
+            const lonCm = calcularDesarrolloTramo(tr).largoDesarrolladoCm;
+            const ang = obtenerAnguloTramo(tr, true);
+            const rol = evaluarRoladoTramo(tr, true);
+            const angTxt = ang === 0 ? '0° recto' : `${ang}°${rol.requiereRolado ? ' [Rolado]' : ''}`;
             if (tIdx === 0) {
               return `Tramo 1: ${lonCm} cm (${angTxt})`;
             }
             if (ang !== 0) {
-              return `Doblez a ${ang}° -> Tramo ${tIdx + 1}: ${lonCm} cm`;
+              return `Doblez a ${ang}°${rol.requiereRolado ? ' [Rolado]' : ''} -> Tramo ${tIdx + 1}: ${lonCm} cm`;
             }
             return `Tramo ${tIdx + 1}: ${lonCm} cm (0° recto)`;
           });
@@ -466,14 +476,48 @@ export const exportarPdfTecnico = async ({
           }
         }
       } else {
-        const largoTramo = tramos.length > 0 ? (parseFloat(tramos[0].alto || tramos[0].longitud || 300)) : 300;
-        const largoCm = largoTramo < 10 ? largoTramo * 100 : largoTramo;
-        const calRaw = item.calibre || 14;
-        const calTxt = String(calRaw).toLowerCase().includes('calibre') ? calRaw : `Calibre ${calRaw}`;
-        const rawTramo = tramos.length > 0 ? obtenerDetalleTramo(tramos[0], item) : `Tubo Redondo ${calTxt} Diam. ${item.diametro || 4}"`;
-        const detTramo = limpiarMaterialDuplicado(limpiarTextoTipografico(rawTramo));
+        // POSTES (multi-tramo con ángulos, rolado y Cuello de ganso U)
+        if (tramos.length > 0) {
+          tramos.forEach((tr, tIdx) => {
+            const detTr = limpiarMaterialDuplicado(limpiarTextoTipografico(obtenerDetalleTramo(tr, item)));
+            const esU = esTramoCuelloGanso(tr);
+            const dev = calcularDesarrolloTramo(tr);
+            const ang = obtenerAnguloTramo(tr, false);
+            const rol = evaluarRoladoTramo(tr, false);
 
-        drawSpecRow("• Estructura:", `${detTramo} x ${largoCm} cm.`);
+            if (esU) {
+              const extTxt = `, Ext. en bajada: ${dev.extensionFinalCm} cm`;
+              drawSpecRow(
+                `• Tramo ${tIdx + 1}:`,
+                `${detTr} - Cuello de ganso (U): Alto recto ${dev.altoRectoCm} cm, Ancho curva U ${dev.anchoCurvaCm} cm (arco ${dev.arcoUCm} cm)${extTxt} -> Largo desarrollado: ${dev.largoDesarrolladoCm} cm (${dev.largoDesarrolladoM} m) [Rolado].`
+              );
+            } else {
+              const angDesc = ang === 90 ? '90° Vertical' : (ang === 0 ? '0° Horizontal' : `${ang}°${rol.requiereRolado ? ' [Rolado]' : ''}`);
+              drawSpecRow(
+                `• Tramo ${tIdx + 1}:`,
+                `${detTr} x ${dev.largoDesarrolladoCm} cm (${angDesc}).`
+              );
+            }
+          });
+
+          const totDev = calcularDesarrolloTotalTramos(tramos);
+          const cantRol = tramos.filter(t => evaluarRoladoTramo(t, false).requiereRolado).length;
+          const rolTxt = cantRol > 0 ? ` | Incluye rolado en ${cantRol} ${cantRol === 1 ? 'tramo' : 'tramos'}` : '';
+          drawSpecRow("• Desarrollo Total:", `${totDev.totalCm} cm (${totDev.totalM} m)${rolTxt}.`);
+        } else {
+          const calRaw = item.calibre || 14;
+          const calTxt = String(calRaw).toLowerCase().includes('calibre') ? calRaw : `Calibre ${calRaw}`;
+          drawSpecRow("• Estructura:", `Tubo Redondo ${calTxt} Diam. ${item.diametro || 4}" x 300 cm.`);
+        }
+
+        const paramsPoste = item.params || item.configuracion || {};
+        const brazosMontados = item.brazosAdicionales || item.brazos || paramsPoste.brazosAdicionales || paramsPoste.brazos || [];
+        if (Array.isArray(brazosMontados) && brazosMontados.length > 0) {
+          const resumenBrazos = brazosMontados
+            .map(b => `${b.nombre || 'Brazo'} (Alt. ${b.alturaAnclajeCm ?? b.altura ?? 150} cm, Rot. ${b.rotacionDeg ?? b.rotacion ?? 0}°)`)
+            .join('; ');
+          drawSpecRow("• Brazos en Poste:", resumenBrazos);
+        }
 
         if (baseObj) {
           const detBase = limpiarTextoTipografico(obtenerDetalleBase(baseObj));

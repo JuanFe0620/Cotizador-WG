@@ -30,11 +30,13 @@ const VisorM3 = forwardRef(({
   const controlsRef = useRef(null);
   const haInicializadoCamaraRef = useRef(false);
   const categoriaAnteriorRef = useRef(categoriaSel);
+  const renderVersionRef = useRef(0);
   const [puertaCofreAbierta, setPuertaCofreAbierta] = useState(true);
 
   const renderizarEscena = useCallback((paramsTarget, cantidadesAccTarget = {}) => {
     const scene = sceneRef.current;
     if (!scene) return;
+    const renderVersionActual = ++renderVersionRef.current;
 
     // 1. Limpiar mallas previas
     const objetosAEliminar = [];
@@ -199,7 +201,7 @@ const VisorM3 = forwardRef(({
       }
     } else {
       // POSTES
-      const { obtenerPulgadasTubo, limitesTramos } = construirTubos({ 
+      const { obtenerPulgadasTubo, limitesTramos, grupoPoste } = construirTubos({ 
         loader, 
         params: paramsNormalizados, 
         tubos, 
@@ -252,6 +254,7 @@ const VisorM3 = forwardRef(({
             loader, 
             detalles, 
             params: paramsNormalizados, 
+            limitesTramos,
             obtenerPulgadasTubo, 
             matGenerico, 
             scene, 
@@ -270,6 +273,88 @@ const VisorM3 = forwardRef(({
         }
       });
 
+      // Helper procedural para brazos estándar de catálogo sin GLB presente en /models
+      const crearBrazoEstandarProcedural = (tipoClave, mat) => {
+        const g = new THREE.Group();
+        const rTubo = 0.022;
+        const agregarPunta = (pos, dir) => {
+          const fl = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.008, 24), mat);
+          fl.position.copy(pos);
+          fl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+          fl.castShadow = true;
+          g.add(fl);
+        };
+
+        // Abrazadera/platina base pegada al poste
+        const basePlaca = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.14, 0.09), mat);
+        basePlaca.position.set(0.006, 0, 0);
+        basePlaca.castShadow = true;
+        g.add(basePlaca);
+
+        if (tipoClave === 'doble_y') {
+          const p0 = new THREE.Vector3(0.01, 0, 0);
+          const pFork = new THREE.Vector3(0.24, 0.08, 0);
+          const pIzq = new THREE.Vector3(0.55, 0.16, -0.26);
+          const pDer = new THREE.Vector3(0.55, 0.16, 0.26);
+
+          const crearRama = (a, b) => {
+            const pth = new THREE.CurvePath();
+            pth.add(new THREE.LineCurve3(a, b));
+            const m = new THREE.Mesh(new THREE.TubeGeometry(pth, 20, rTubo, 20, false), mat);
+            m.castShadow = true;
+            g.add(m);
+          };
+          crearRama(p0, pFork);
+          crearRama(pFork, pIzq);
+          crearRama(pFork, pDer);
+          agregarPunta(pIzq, new THREE.Vector3().subVectors(pIzq, pFork));
+          agregarPunta(pDer, new THREE.Vector3().subVectors(pDer, pFork));
+        } else if (tipoClave === 'ganzo') {
+          const pathU = new THREE.CurvePath();
+          pathU.add(new THREE.LineCurve3(new THREE.Vector3(0.01, 0, 0), new THREE.Vector3(0.22, 0, 0)));
+          pathU.add(new THREE.QuadraticBezierCurve3(
+            new THREE.Vector3(0.22, 0, 0),
+            new THREE.Vector3(0.38, 0, 0),
+            new THREE.Vector3(0.38, 0.18, 0)
+          ));
+          pathU.add(new THREE.QuadraticBezierCurve3(
+            new THREE.Vector3(0.38, 0.18, 0),
+            new THREE.Vector3(0.38, 0.34, 0),
+            new THREE.Vector3(0.52, 0.34, 0)
+          ));
+          pathU.add(new THREE.QuadraticBezierCurve3(
+            new THREE.Vector3(0.52, 0.34, 0),
+            new THREE.Vector3(0.64, 0.34, 0),
+            new THREE.Vector3(0.64, 0.20, 0)
+          ));
+          const m = new THREE.Mesh(new THREE.TubeGeometry(pathU, 64, rTubo, 20, false), mat);
+          m.castShadow = true;
+          g.add(m);
+          agregarPunta(new THREE.Vector3(0.64, 0.20, 0), new THREE.Vector3(0, -1, 0));
+        } else {
+          // Brazo Recto Extensión (saliente horizontal + pequeño refuerzo diagonal)
+          const p0 = new THREE.Vector3(0.01, 0, 0);
+          const p1 = new THREE.Vector3(0.60, 0, 0);
+          const pth = new THREE.CurvePath();
+          pth.add(new THREE.LineCurve3(p0, p1));
+          const m = new THREE.Mesh(new THREE.TubeGeometry(pth, 24, rTubo, 20, false), mat);
+          m.castShadow = true;
+          g.add(m);
+
+          const pRef0 = new THREE.Vector3(0.01, -0.18, 0);
+          const pRef1 = new THREE.Vector3(0.34, 0, 0);
+          const pthRef = new THREE.CurvePath();
+          pthRef.add(new THREE.LineCurve3(pRef0, pRef1));
+          const mRef = new THREE.Mesh(new THREE.TubeGeometry(pthRef, 12, 0.009, 12, false), mat);
+          mRef.castShadow = true;
+          g.add(mRef);
+
+          agregarPunta(p1, new THREE.Vector3(1, 0, 0));
+        }
+
+        return g;
+      };
+
       const listaBrazos = paramsNormalizados.brazos || paramsNormalizados.brazosAdicionales || [];
       if (listaBrazos.length > 0) {
         let alturaDefectoM = 1.5;
@@ -277,8 +362,25 @@ const VisorM3 = forwardRef(({
           alturaDefectoM = limitesTramos[0]?.superior || limitesTramos[0]?.yMax || 1.5;
         }
 
-        let radioPosteMetros = limitesTramos?.[0]?.radioM || 0.038;
-        if (!limitesTramos?.[0]?.radioM) {
+        const resolverAnclajeEnPoste = (altM) => {
+          if (Array.isArray(limitesTramos) && limitesTramos.length > 0) {
+            const tramoEncontrado = limitesTramos.find(
+              (tr) => altM >= tr.inferior - 0.01 && altM <= tr.superior + 0.01
+            ) || limitesTramos[0];
+
+            const radio = tramoEncontrado?.radioM || 0.038;
+            const pIni = tramoEncontrado?.puntoInicio || new THREE.Vector3(0, tramoEncontrado?.inferior || 0, 0);
+            const pFin = tramoEncontrado?.puntoFin || new THREE.Vector3(0, tramoEncontrado?.superior || altM, 0);
+            const dy = pFin.y - pIni.y;
+            let xCentro = pIni.x;
+            if (Math.abs(dy) > 0.001 && tramoEncontrado?.tipoCurva !== 'cuello_ganso') {
+              const t = Math.max(0, Math.min(1, (altM - pIni.y) / dy));
+              xCentro = pIni.x + (pFin.x - pIni.x) * t;
+            }
+            return { xCentro, yAnclaje: altM, radio };
+          }
+
+          let radioPosteMetros = 0.038;
           try {
             if (typeof obtenerPulgadasTubo === 'function') {
               const med = obtenerPulgadasTubo(0);
@@ -291,9 +393,8 @@ const VisorM3 = forwardRef(({
           } catch (e) {
             console.warn('No se pudo calcular el radio exacto, usando default:', e);
           }
-        }
-
-        const offsetExterior = radioPosteMetros + 0.015;
+          return { xCentro: 0, yAnclaje: altM, radio: radioPosteMetros };
+        };
 
         listaBrazos.forEach((brazo) => {
           const alturaBrazoM = brazo.alturaAnclajeCm || brazo.alturaAnclaje || brazo.altura
@@ -301,6 +402,8 @@ const VisorM3 = forwardRef(({
             : alturaDefectoM;
           const rotDeg = parseFloat(brazo.rotacionDeg ?? brazo.rotacion ?? 0);
           const rotacionRad = (rotDeg * Math.PI) / 180;
+          const { xCentro, yAnclaje, radio } = resolverAnclajeEnPoste(alturaBrazoM);
+          const offsetExterior = radio + 0.005;
 
           const tieneTramosParametricos = Array.isArray(brazo.tramos) && brazo.tramos.length > 0;
           if (tieneTramosParametricos || (!brazo.archivo_glb && !brazo.archivoGlb && (brazo.tipoPerfil || brazo.forma || brazo.seccion))) {
@@ -338,14 +441,37 @@ const VisorM3 = forwardRef(({
               loader
             );
 
-            brazoParamGroup.position.set(0, alturaBrazoM, 0);
+            brazoParamGroup.position.set(xCentro, yAnclaje, 0);
             brazoParamGroup.rotation.y = rotacionRad;
             brazoParamGroup.translateX(offsetExterior);
             scene.add(brazoParamGroup);
             return;
           }
 
-          let nombreArchivo = brazo.archivo_glb || brazo.archivoGlb || 'PTZganzoC18.glb';
+          const textoBrazo = `${brazo.nombre || ''} ${brazo.codigo || ''} ${brazo.archivo_glb || brazo.archivoGlb || ''}`.toLowerCase();
+          const tipoProcedural = textoBrazo.includes('doble') || textoBrazo.includes('tipo y') || textoBrazo.includes('dobley')
+            ? 'doble_y'
+            : (textoBrazo.includes('recto') || textoBrazo.includes('extension') || textoBrazo.includes('extensión'))
+              ? 'recto'
+              : (textoBrazo.includes('ganzo') || textoBrazo.includes('ganso') || textoBrazo.includes('ptz'))
+                ? 'ganzo'
+                : 'recto';
+
+          const rawArchivo = String(brazo.archivo_glb || brazo.archivoGlb || '').trim();
+          const nombreBase = rawArchivo.replace(/^\/models\//i, '');
+
+          // Modelos estándar conocidos que no tienen archivo GLB físico se construyen directamente de forma procedural
+          const glbConocidoInexistente = ['brazorecto.glb', 'brazodobley.glb'].includes(nombreBase.toLowerCase());
+          if (!nombreBase || glbConocidoInexistente) {
+            const brazoProc = crearBrazoEstandarProcedural(tipoProcedural, matGenerico);
+            brazoProc.position.set(xCentro, yAnclaje, 0);
+            brazoProc.rotation.y = rotacionRad;
+            brazoProc.translateX(offsetExterior);
+            scene.add(brazoProc);
+            return;
+          }
+
+          let nombreArchivo = rawArchivo;
           if (!nombreArchivo.startsWith('/models/') && !nombreArchivo.startsWith('http')) {
             nombreArchivo = `/models/${nombreArchivo}`;
           }
@@ -353,9 +479,11 @@ const VisorM3 = forwardRef(({
           loader.load(
             encodeURI(nombreArchivo),
             (gltf) => {
-              const brazoMesh = gltf.scene;
+              // Evitar condición de carrera si la escena ya se re-renderizó con otro brazo
+              if (renderVersionRef.current !== renderVersionActual || !sceneRef.current) return;
 
-              brazoMesh.position.set(0, alturaBrazoM, 0);
+              const brazoMesh = gltf.scene;
+              brazoMesh.position.set(xCentro, yAnclaje, 0);
               brazoMesh.rotation.y = rotacionRad;
               brazoMesh.translateX(offsetExterior);
 
@@ -370,18 +498,29 @@ const VisorM3 = forwardRef(({
               scene.add(brazoMesh);
             },
             undefined,
-            (err) => console.error(`Error al cargar el brazo GLB (${nombreArchivo}):`, err)
+            (err) => {
+              if (renderVersionRef.current !== renderVersionActual || !sceneRef.current) return;
+              console.warn(`GLB no disponible (${nombreArchivo}), usando geometría procedural (${tipoProcedural}):`, err);
+              const brazoProc = crearBrazoEstandarProcedural(tipoProcedural, matGenerico);
+              brazoProc.position.set(xCentro, yAnclaje, 0);
+              brazoProc.rotation.y = rotacionRad;
+              brazoProc.translateX(offsetExterior);
+              scene.add(brazoProc);
+            }
           );
         });
       }
 
-
-
       if (controlsRef.current && (!haInicializadoCamaraRef.current || cambioCategoria)) {
-        if (limitesTramos && limitesTramos.length > 0) {
-          const ultimoTramo = limitesTramos[limitesTramos.length - 1];
-          const altoTotal = ultimoTramo?.yMax || 1.5;
-          controlsRef.current.target.set(0, altoTotal / 2, 0);
+        if (grupoPoste) {
+          const bbox = new THREE.Box3().setFromObject(grupoPoste);
+          const centro = new THREE.Vector3();
+          if (!bbox.isEmpty()) {
+            bbox.getCenter(centro);
+            controlsRef.current.target.copy(centro);
+          } else {
+            controlsRef.current.target.set(0, 0.75, 0);
+          }
         } else {
           controlsRef.current.target.set(0, 0.1, 0);
         }
@@ -389,7 +528,7 @@ const VisorM3 = forwardRef(({
     }
 
     haInicializadoCamaraRef.current = true;
-  }, [tubos, accesorios, laminas, categoriaSel, puertaCofreAbierta]);
+  }, [tubos, accesorios, laminas, bujes, categoriaSel, puertaCofreAbierta]);
 
   useImperativeHandle(ref, () => ({
     getInstanciasThree: () => ({

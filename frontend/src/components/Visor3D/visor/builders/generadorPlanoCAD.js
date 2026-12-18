@@ -1,4 +1,207 @@
 import * as THREE from 'three';
+import {
+  esTramoCuelloGanso,
+  obtenerAnguloTramo,
+  calcularDesarrolloTramo,
+  calcularDesarrolloTotalTramos,
+  evaluarRoladoTramo,
+  formatearPulgadas
+} from '../../../../utils/geometriaTubos.js';
+
+/**
+ * Dibuja un diagrama técnico 2D con cotas vectoriales de cada tramo del poste
+ * (diámetro/sección, altura/longitud, ángulo y dimensiones de curva en U).
+ */
+function dibujarEsquemaCotasPoste(pdf, tramosItem, boxX, boxY, boxW, boxH) {
+  if (!Array.isArray(tramosItem) || tramosItem.length === 0) return;
+
+  // Recuadro contenedor del diagrama de cotas
+  pdf.setFillColor(255, 255, 255);
+  pdf.setDrawColor(203, 213, 225);
+  pdf.rect(boxX, boxY, boxW, boxH, 'FD');
+
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(7);
+  pdf.setTextColor(30, 41, 59);
+  pdf.text('ESQUEMA DE COTAS (ALZADO)', boxX + 3, boxY + 5);
+
+  // 1. Construir polilínea 2D en cm (x hacia derecha, y hacia arriba)
+  let cx = 0;
+  let cy = 0;
+  const segmentos = [];
+  const allPts = [{ x: 0, y: 0 }];
+
+  tramosItem.forEach((tr, idx) => {
+    const esU = esTramoCuelloGanso(tr);
+    const dev = calcularDesarrolloTramo(tr);
+    const forma = String(tr.forma || tr.tipo || 'redondo').toLowerCase();
+    const esCuad = forma.includes('cuad') || forma.includes('rect');
+    const medTxt = esCuad
+      ? `${tr.ancho_cm || 4}x${tr.alto_cm || 4}cm`
+      : `Diam. ${formatearPulgadas(tr.diametro_pulg || tr.diametro || 2)}`;
+    const ptsTramo = [{ x: cx, y: cy }];
+
+    if (esU) {
+      const altoR = Math.max(5, dev.altoRectoCm);
+      const anchoU = Math.max(6, dev.anchoCurvaCm);
+      const rU = anchoU / 2;
+      const ext = Math.max(0, dev.extensionFinalCm);
+
+      const pTop = { x: cx, y: cy + altoR };
+      ptsTramo.push(pTop);
+      allPts.push(pTop);
+
+      const pasos = 18;
+      for (let s = 1; s <= pasos; s++) {
+        const theta = Math.PI * (1 - s / pasos);
+        const px = pTop.x + rU + rU * Math.cos(theta);
+        const py = pTop.y + rU * Math.sin(theta);
+        ptsTramo.push({ x: px, y: py });
+        allPts.push({ x: px, y: py });
+      }
+
+      cx = pTop.x + anchoU;
+      cy = pTop.y;
+      if (ext > 0) {
+        cy -= ext;
+        ptsTramo.push({ x: cx, y: cy });
+        allPts.push({ x: cx, y: cy });
+      }
+
+      segmentos.push({
+        idx: idx + 1,
+        esU: true,
+        pts: ptsTramo,
+        pTop,
+        anchoU,
+        altoR,
+        ext,
+        largoDev: dev.largoDesarrolladoCm,
+        medTxt,
+        angulo: 180
+      });
+    } else {
+      const lon = Math.max(5, dev.largoDesarrolladoCm || 100);
+      const ang = obtenerAnguloTramo(tr, false);
+      const rad = (ang * Math.PI) / 180;
+      const nx = cx + Math.cos(rad) * lon;
+      const ny = cy + Math.sin(rad) * lon;
+      ptsTramo.push({ x: nx, y: ny });
+      allPts.push({ x: nx, y: ny });
+
+      segmentos.push({
+        idx: idx + 1,
+        esU: false,
+        pts: ptsTramo,
+        lon,
+        angulo: ang,
+        medTxt
+      });
+
+      cx = nx;
+      cy = ny;
+    }
+  });
+
+  // 2. Normalizar a la caja de dibujo disponible
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  allPts.forEach(p => {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  });
+
+  const spanX = Math.max(maxX - minX, 40);
+  const spanY = Math.max(maxY - minY, 40);
+
+  const padL = 8;
+  const padR = 26;
+  const padT = 14;
+  const padB = 10;
+  const drawW = Math.max(15, boxW - padL - padR);
+  const drawH = Math.max(20, boxH - padT - padB);
+  const scale = Math.min(drawW / spanX, drawH / spanY);
+
+  const midX = (minX + maxX) / 2;
+  const toPdf = (p) => ({
+    x: boxX + padL + drawW / 2 + (p.x - midX) * scale,
+    y: boxY + boxH - padB - (p.y - minY) * scale
+  });
+
+  // Línea de suelo en y=0
+  const sueloY = toPdf({ x: 0, y: 0 }).y;
+  pdf.setDrawColor(148, 163, 184);
+  pdf.setLineWidth(0.25);
+  pdf.line(boxX + 4, sueloY, boxX + boxW - 4, sueloY);
+
+  // 3. Dibujar cada tramo con distinto grosor proporcional y sus cotas
+  segmentos.forEach((seg, sIdx) => {
+    const lineW = Math.max(0.7, 1.8 - sIdx * 0.35);
+    pdf.setDrawColor(37, 99, 235);
+    pdf.setLineWidth(lineW);
+
+    for (let k = 0; k < seg.pts.length - 1; k++) {
+      const a = toPdf(seg.pts[k]);
+      const b = toPdf(seg.pts[k + 1]);
+      pdf.line(a.x, a.y, b.x, b.y);
+    }
+
+    // Etiqueta de cota del tramo
+    const pMid = toPdf(seg.pts[Math.floor(seg.pts.length / 2)]);
+    const labelX = Math.min(boxX + boxW - 23, pMid.x + 3);
+    const labelY = Math.max(boxY + 12, Math.min(boxY + boxH - 6, pMid.y));
+
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(5.5);
+    pdf.setTextColor(15, 23, 42);
+
+    if (seg.esU) {
+      // Cota horizontal del ancho de la U sobre el ápice
+      const pIzqU = toPdf(seg.pTop);
+      const pDerU = toPdf({ x: seg.pTop.x + seg.anchoU, y: seg.pTop.y });
+      const yCotaU = toPdf({ x: seg.pTop.x, y: seg.pTop.y + seg.anchoU / 2 }).y - 2.5;
+      pdf.setDrawColor(99, 102, 241);
+      pdf.setLineWidth(0.25);
+      pdf.line(pIzqU.x, yCotaU, pDerU.x, yCotaU);
+      pdf.line(pIzqU.x, yCotaU - 1, pIzqU.x, yCotaU + 1);
+      pdf.line(pDerU.x, yCotaU - 1, pDerU.x, yCotaU + 1);
+      pdf.setTextColor(79, 70, 229);
+      pdf.text(`U: ${seg.anchoU}cm`, (pIzqU.x + pDerU.x) / 2, yCotaU - 1.2, { align: 'center' });
+
+      // Cota vertical de la extensión final en bajada (segunda pata de la U)
+      if (seg.ext > 0) {
+        const pBajadaFin = toPdf({ x: seg.pTop.x + seg.anchoU, y: seg.pTop.y - seg.ext });
+        const xCotaBajada = pDerU.x + 2.5;
+        pdf.setDrawColor(14, 165, 233);
+        pdf.setLineWidth(0.25);
+        pdf.line(xCotaBajada, pDerU.y, xCotaBajada, pBajadaFin.y);
+        pdf.line(xCotaBajada - 1, pDerU.y, xCotaBajada + 1, pDerU.y);
+        pdf.line(xCotaBajada - 1, pBajadaFin.y, xCotaBajada + 1, pBajadaFin.y);
+        pdf.setTextColor(2, 132, 199);
+        pdf.text(`B:${seg.ext}cm`, Math.min(boxX + boxW - 14, xCotaBajada + 1.5), (pDerU.y + pBajadaFin.y) / 2 + 1);
+      }
+
+      pdf.setTextColor(15, 23, 42);
+      pdf.text(`T${seg.idx}: ${seg.medTxt}`, labelX, labelY - 2.5);
+      pdf.setFont('helvetica', 'normal');
+      pdf.text(`Recto ${seg.altoR}cm`, labelX, labelY + 1);
+      if (seg.ext > 0) {
+        pdf.text(`Bajada ${seg.ext}cm`, labelX, labelY + 4.2);
+        pdf.text(`Des. ${seg.largoDev}cm`, labelX, labelY + 7.4);
+      } else {
+        pdf.text(`Des. ${seg.largoDev}cm`, labelX, labelY + 4.5);
+      }
+    } else {
+      pdf.text(`T${seg.idx}: ${seg.medTxt}`, labelX, labelY - 1.5);
+      pdf.setFont('helvetica', 'normal');
+      pdf.text(`L:${seg.lon}cm | ${seg.angulo}°`, labelX, labelY + 2);
+    }
+  });
+
+  // Restablecer grosor de trazo estándar
+  pdf.setLineWidth(0.2);
+}
 
 export const capturarVistaCAD = (virtualRenderer, escenaVirtual, box, tipoVista, anchoPx = 800, altoPx = 600) => {
   virtualRenderer.setSize(anchoPx, altoPx);
@@ -155,7 +358,9 @@ export const construirPaginaPlanoCAD = async (pdf, visorRef, item, index = 1, ma
   if (promesaCarga) await promesaCarga;
 
   const categoria = (item?.categoria || 'GABINETES').toUpperCase();
+  const tramosItem = item?.tramos || item?.detalles?.tramos || item?.params?.tramos || item?.configuracion?.tramos || [];
   const esBrazo = categoria.includes('BRAZO');
+  const esPoste = categoria.includes('POSTE') || (!esBrazo && !categoria.includes('GABINETE') && !categoria.includes('TOTEM') && tramosItem.length > 0);
 
   const vistas = capturar4VistasCAD(scene, camera, esBrazo);
   if (!vistas) return;
@@ -197,8 +402,17 @@ export const construirPaginaPlanoCAD = async (pdf, visorRef, item, index = 1, ma
   pdf.rect(12, 147, 186, 134, 'F');
   pdf.setDrawColor(226, 232, 240);
   pdf.rect(12, 147, 186, 134, 'S');
-  pdf.addImage(vistas.frontal, 'PNG', 15, 149, 180, 126, undefined, 'FAST');
-  pdf.text(esBrazo ? "2. ELEVACIÓN FRONTAL" : "2. ELEVACIÓN FRONTAL (ALZADO COMPLETO)", 16, 278);
+  if (esPoste && tramosItem.length > 0) {
+    pdf.addImage(vistas.frontal, 'PNG', 14, 149, 114, 124, undefined, 'FAST');
+    dibujarEsquemaCotasPoste(pdf, tramosItem, 130, 150, 65, 122);
+    pdf.setFontSize(8);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setTextColor(100, 116, 139);
+    pdf.text("2. ELEVACIÓN FRONTAL Y COTAS POR TRAMO", 16, 278);
+  } else {
+    pdf.addImage(vistas.frontal, 'PNG', 15, 149, 180, 126, undefined, 'FAST');
+    pdf.text(esBrazo ? "2. ELEVACIÓN FRONTAL" : "2. ELEVACIÓN FRONTAL (ALZADO COMPLETO)", 16, 278);
+  }
 
   pdf.setFontSize(7);
   pdf.setTextColor(148, 163, 184);
@@ -240,7 +454,13 @@ export const construirPaginaPlanoCAD = async (pdf, visorRef, item, index = 1, ma
   pdf.setFontSize(8);
   pdf.setFont('helvetica', 'bold');
   pdf.setTextColor(255, 255, 255);
-  pdf.text(esBrazo ? "GEOMETRÍA Y DOBLECES DEL BRAZO" : "DIMENSIONES Y GEOMETRÍA", 15, startY + 4.8);
+  pdf.text(
+    esBrazo
+      ? "GEOMETRÍA Y DOBLECES DEL BRAZO"
+      : (esPoste ? "GEOMETRÍA, TRAMOS Y COTAS DEL POSTE" : "DIMENSIONES Y GEOMETRÍA"),
+    15,
+    startY + 4.8
+  );
 
   pdf.setFillColor(248, 250, 252);
   pdf.rect(12, startY + 7, 90, 138, 'F');
@@ -259,7 +479,6 @@ export const construirPaginaPlanoCAD = async (pdf, visorRef, item, index = 1, ma
     .replace(/\s+/g, ' ')
     .trim();
 
-  const tramosItem = item?.tramos || item?.detalles?.tramos || [];
   const paramsItem = item?.params || item?.configuracion || {};
 
   if (esBrazo) {
@@ -336,6 +555,91 @@ export const construirPaginaPlanoCAD = async (pdf, visorRef, item, index = 1, ma
     printDer(`• Proceso: Corte de tubo / Doblado en máquina / Soldadura`);
     printDer(`• Refuerzo: ${paramsItem.conPieDeAmigo ? 'Pie de Amigo (Varilla diagonal)' : 'Estándar sin pie de amigo'}`);
     printDer(`• Accesorios / Bujes: ${accsValidos.length > 0 ? accsValidos.join(', ') : 'Ninguno'}`);
+  } else if (esPoste) {
+    const totDevPoste = calcularDesarrolloTotalTramos(tramosItem);
+    const cantRoladosPoste = tramosItem.filter(t => evaluarRoladoTramo(t, false).requiereRolado).length;
+
+    let yIzq = startY + 15;
+    pdf.setFontSize(7.8);
+    const printIzqPoste = (txt) => {
+      if (yIzq > startY + 138) return;
+      const lineas = pdf.splitTextToSize(limpiarTxtCad(txt), 82);
+      pdf.text(lineas, 16, yIzq);
+      yIzq += lineas.length * 4.0 + 2.6;
+    };
+
+    printIzqPoste(`• Tramos Configurados: ${tramosItem.length}`);
+    printIzqPoste(`• Largo Total Desarrollado: ${totDevPoste.totalCm} cm (${totDevPoste.totalM} m)`);
+    printIzqPoste(`• Tramos con Rolado: ${cantRoladosPoste > 0 ? `${cantRoladosPoste} (Rolado en máquina)` : 'Ninguno (solo 0° / 90°)'}`);
+
+    tramosItem.forEach((tr, tIdx) => {
+      const formaT = String(tr.forma || tr.tipo || 'redondo').toLowerCase();
+      const esCuad = formaT.includes('cuad') || formaT.includes('rect');
+      const calRaw = tr.calibre || item?.calibre || '';
+      const calTxt = calRaw ? (String(calRaw).toLowerCase().includes('calibre') ? calRaw : `Cal. ${calRaw}`) : '';
+      const medT = esCuad
+        ? `Cuad. ${tr.ancho_cm || 4}x${tr.alto_cm || 4} cm`
+        : `Diam. ${formatearPulgadas(tr.diametro_pulg || tr.diametro || 2)}`;
+      const esU = esTramoCuelloGanso(tr);
+      const dev = calcularDesarrolloTramo(tr);
+      const ang = obtenerAnguloTramo(tr, false);
+      const rol = evaluarRoladoTramo(tr, false);
+
+      if (esU) {
+        const extS = `, Ext. bajada ${dev.extensionFinalCm}cm`;
+        printIzqPoste(
+          `• T${tIdx + 1} (${medT} ${calTxt}): Cuello de ganso (U) - Recto ${dev.altoRectoCm}cm, Ancho U ${dev.anchoCurvaCm}cm (arco ${dev.arcoUCm}cm)${extS} => Desarr: ${dev.largoDesarrolladoCm}cm [ROLADO]`
+        );
+      } else {
+        printIzqPoste(
+          `• T${tIdx + 1} (${medT} ${calTxt}): L=${dev.largoDesarrolladoCm} cm | Ángulo: ${ang}°${rol.requiereRolado ? ' [ROLADO]' : ''}`
+        );
+      }
+    });
+
+    pdf.setFillColor(30, 41, 59);
+    pdf.rect(108, startY, 90, 7, 'F');
+    pdf.setFontSize(8);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setTextColor(255, 255, 255);
+    pdf.text("MATERIALES, ROLADO Y ANCLAJE", 111, startY + 4.8);
+
+    pdf.setFillColor(248, 250, 252);
+    pdf.rect(108, startY + 7, 90, 138, 'F');
+    pdf.setDrawColor(203, 213, 225);
+    pdf.rect(108, startY + 7, 90, 138, 'S');
+
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8);
+    pdf.setTextColor(51, 65, 85);
+
+    let yDer = startY + 15;
+    const printDerPoste = (txt) => {
+      if (yDer > startY + 138) return;
+      const lineas = pdf.splitTextToSize(limpiarTxtCad(txt), 82);
+      pdf.text(lineas, 112, yDer);
+      yDer += lineas.length * 4.2 + 2.8;
+    };
+
+    const formaBaseTxt = paramsItem.incluirBase !== false
+      ? `${paramsItem.formaBase || 'Base Redonda'} (${paramsItem.ladoBase || paramsItem.dimensionBase || 25} cm)`
+      : 'Sin base de anclaje';
+
+    const rawAccsPoste = item?.accesoriosLista || item?.accesorios_lista || item?.detalles?.accesorios || [];
+    const accsPosteValidos = (Array.isArray(rawAccsPoste) ? rawAccsPoste : [])
+      .filter(a => a && (a.nombre || a.descripcion) && Number(a.cantidad ?? 1) > 0)
+      .map(a => `${limpiarTxtCad(a.nombre || a.descripcion)} (x${a.cantidad || 1})`);
+
+    const brazosMontadosPoste = item?.brazosAdicionales || item?.brazos || paramsItem.brazosAdicionales || paramsItem.brazos || [];
+    const brazosTxt = (Array.isArray(brazosMontadosPoste) && brazosMontadosPoste.length > 0)
+      ? brazosMontadosPoste.map(b => `${b.nombre || 'Brazo'} (Alt ${b.alturaAnclajeCm ?? b.altura ?? 150}cm, ${b.rotacionDeg ?? b.rotacion ?? 0}°)`).join('; ')
+      : 'Ninguno';
+
+    printDerPoste(`• Acabado: ${item?.pintura || item?.detalles?.pintura || 'Electrostática Estándar'}`);
+    printDerPoste(`• Proceso: ${cantRoladosPoste > 0 ? 'Corte / Rolado en máquina / Soldadura MIG' : 'Corte de tubo / Soldadura MIG'}`);
+    printDerPoste(`• Base / Anclaje: ${formaBaseTxt}`);
+    printDerPoste(`• Brazos en Poste: ${brazosTxt}`);
+    printDerPoste(`• Accesorios / Rolado: ${accsPosteValidos.length > 0 ? accsPosteValidos.join(', ') : 'Ninguno'}`);
   } else {
     pdf.text(`• Alto Estructura: ${altoVal} cm (~${ruCalculadas} RU)`, 16, startY + 20);
     pdf.text(`• Ancho Frontal: ${anchoVal} cm (${anchoVal * 10} mm)`, 16, startY + 34);

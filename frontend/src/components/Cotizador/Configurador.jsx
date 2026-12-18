@@ -8,6 +8,7 @@ import BaseAnclaje from './configurador/BaseAnclaje';
 import ListaAccesorios from './configurador/ListaAccesorios';
 import ConfiguradorTotem from './configurador/ConfiguradorTotem';
 import { calcularCostosBrazoParametrico } from '../../utils/costeoBrazos';
+import { calcularDesarrolloTramo, esTramoCuelloGanso, obtenerAnguloTramo } from '../../utils/geometriaTubos';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
@@ -157,7 +158,20 @@ export default function Configurador({
       videoporteroPunta: false,
       soporteVideoportero: false,
       accesorioPunta: '',
-      tramos: [],
+      tramos: (nuevaCat === 'postes' || nuevaCat === 'brazos')
+        ? [{
+            id: Date.now(),
+            alto: nuevaCat === 'brazos' ? 60 : 150,
+            longitud: nuevaCat === 'brazos' ? 60 : 150,
+            angulo: nuevaCat === 'brazos' ? 0 : 90,
+            tipoCurva: 'angulo',
+            altoRectoCm: nuevaCat === 'brazos' ? 60 : 150,
+            anchoCurvaCm: 30,
+            extensionFinalCm: 0,
+            tuboId: '',
+            forma: 'redondo'
+          }]
+        : [],
       accesoriosSeleccionados: [],
       detallesAccesorios: {},
       cantidadesAcc: {},
@@ -289,7 +303,7 @@ export default function Configurador({
   };
 
   let recPlatina = { largo: 15, desc: 'Plantilla Liviana 15cm' };
-  const altoRef = (params.tramos || []).reduce((acc, t) => acc + (parseFloat(t.alto) || 0), 0) || parseFloat(params.alto) || 0;
+  const altoRef = (params.tramos || []).reduce((acc, t) => acc + calcularDesarrolloTramo(t).largoDesarrolladoCm, 0) || parseFloat(params.alto) || 0;
   if (altoRef > 3000) recPlatina = { largo: 60, desc: 'Base Estructural 60cm' };
   else if (altoRef > 600) recPlatina = { largo: 35, desc: 'Plantilla Reforzada 35cm' };
   else if (altoRef > 250) recPlatina = { largo: 25, desc: 'Plantilla Pesada 25cm' };
@@ -337,7 +351,15 @@ export default function Configurador({
 
     if (esPoste || esBrazo) {
       if (!params.tramos || params.tramos.length === 0) return false;
-      const tieneTramoIncompleto = params.tramos.some(t => !t.tuboId || !t.alto || parseFloat(t.alto) <= 0);
+      const tieneTramoIncompleto = params.tramos.some(t => {
+        if (!t.tuboId) return true;
+        if (esTramoCuelloGanso(t)) {
+          const altoRecto = parseFloat(t.altoRectoCm ?? t.alto ?? 0);
+          const anchoCurva = parseFloat(t.anchoCurvaCm ?? 0);
+          return !(altoRecto > 0 && anchoCurva > 0);
+        }
+        return !t.alto || parseFloat(t.alto) <= 0;
+      });
       if (tieneTramoIncompleto) return false;
     }
 
@@ -435,6 +457,9 @@ export default function Configurador({
       const anchoCm = tuboObj.ancho_cm ?? t.ancho_cm ?? '';
       const altoCm = tuboObj.alto_cm ?? t.alto_cm ?? anchoCm ?? '';
       const diamPulg = tuboObj.diametro_pulg ?? tuboObj.diametro ?? t.diametro_pulg ?? t.diametro ?? '';
+      const esU = !esBrazo && esTramoCuelloGanso(t);
+      const dev = calcularDesarrolloTramo(t);
+      const anguloReal = obtenerAnguloTramo(t, esBrazo);
 
       return {
         ...t,
@@ -442,6 +467,12 @@ export default function Configurador({
         tipo: formaReal,
         tipoPerfil: formaReal,
         seccion: formaReal,
+        tipoCurva: esU ? 'cuello_ganso' : 'angulo',
+        angulo: esU ? 180 : anguloReal,
+        altoRectoCm: esU ? dev.altoRectoCm : dev.largoDesarrolladoCm,
+        anchoCurvaCm: esU ? dev.anchoCurvaCm : 0,
+        extensionFinalCm: esU ? dev.extensionFinalCm : 0,
+        largoDesarrolladoCm: dev.largoDesarrolladoCm,
         ancho_cm: anchoCm,
         alto_cm: altoCm,
         diametro_pulg: diamPulg,
@@ -457,8 +488,8 @@ export default function Configurador({
     });
 
     const sumaTramosBase = tramosLista.reduce((acc, t) => {
-      const val = parseFloat(t.alto || t.longitud || 0);
-      return acc + (val < 10 ? val * 100 : val);
+      const val = calcularDesarrolloTramo(t).largoDesarrolladoCm;
+      return acc + val;
     }, 0);
 
     const extraTravesanoT = (esBrazo && (params.tipoBrazo === 'T' || params.tipoBrazo === 'T_BILATERAL'))

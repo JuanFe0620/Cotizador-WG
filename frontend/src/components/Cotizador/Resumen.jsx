@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Trash2, FileText, ShoppingBag, Download, UserPlus, Search, UserCheck, Edit3, Check, RotateCcw, Briefcase, Compass } from 'lucide-react';
 import { exportarPdfTecnico } from '/src/utils/pdfService.js';
+import {
+  esTramoCuelloGanso,
+  obtenerAnguloTramo,
+  calcularDesarrolloTramo,
+  calcularDesarrolloTotalTramos,
+  evaluarRoladoTramo,
+  formatearPulgadas
+} from '../../utils/geometriaTubos';
 
 export const LISTA_VENDEDORES = [
   "ZAPATA CARRANZA PAOLA KATHERINE - 0012",
@@ -428,12 +436,20 @@ export default function Resumen({
   }, []);
 
   const obtenerDetalleTramo = useCallback((tr, item) => {
-    const tipo = tr.tipoTubo || tr.tipo || item?.tipoTubo || 'Tubo Industrial';
-    const diametro = tr.diametro || tr.diametroTexto || item?.diametro || '4';
+    const forma = String(tr.forma || tr.tipo || tr.tipoTubo || item?.forma || 'redondo').toLowerCase();
+    const esCuad = forma.includes('cuad') || forma.includes('rect');
     const calibreRaw = tr.calibre || tr.calibreTexto || item?.calibre || '14';
     const calibreTxt = formatearCalibreLimpio(calibreRaw);
 
-    return `Tubo ${tipo.replace(/tubo/gi, '').trim()} ${calibreTxt} de Ø ${diametro}"`.replace(/\s+/g, ' ').trim();
+    if (esCuad) {
+      const ancho = tr.ancho_cm || item?.ancho_cm || 4;
+      const alto = tr.alto_cm || ancho;
+      return `Tubo Cuadrado ${calibreTxt} ${ancho}x${alto} cm`.replace(/\s+/g, ' ').trim();
+    }
+
+    const diametroRaw = tr.diametro_pulg || tr.diametro || tr.diametroTexto || item?.diametro || '4';
+    const diamFmt = formatearPulgadas(diametroRaw) || `${diametroRaw}"`;
+    return `Tubo Redondo ${calibreTxt} Ø ${diamFmt}`.replace(/\s+/g, ' ').trim();
   }, []);
 
   const obtenerObjetoBase = useCallback((item) => {
@@ -551,6 +567,8 @@ export default function Resumen({
           colorPintura: item.colorPintura ?? configItem.colorPintura,
           nombrePintura: item.nombrePintura ?? configItem.nombrePintura,
           tramos: item.tramos || configItem.tramos || [],
+          brazos: item.brazos || configItem.brazos || [],
+          brazosAdicionales: item.brazosAdicionales || configItem.brazosAdicionales || [],
           formaBase: item.formaBase || configItem.formaBase,
           ladoBase: item.ladoBase ?? configItem.ladoBase,
           incluirBase: item.incluirBase ?? configItem.incluirBase,
@@ -886,9 +904,45 @@ export default function Resumen({
                   ) : (
                     <>
                       {tramos.length > 0 ? (
-                        <p>
-                          <strong className="text-slate-900">• Estructura Principal:</strong> {obtenerDetalleTramo(tramos[0], item)} x {tramos[0].alto || 300} cm.
-                        </p>
+                        <div className="space-y-0.5">
+                          {tramos.map((tr, tIdx) => {
+                            const esBrazoIt = categoria.includes('brazo');
+                            const esU = !esBrazoIt && esTramoCuelloGanso(tr);
+                            const dev = calcularDesarrolloTramo(tr);
+                            const ang = obtenerAnguloTramo(tr, esBrazoIt);
+                            const rol = evaluarRoladoTramo(tr, esBrazoIt);
+
+                            return (
+                              <p key={tr.id || tIdx}>
+                                <strong className="text-slate-900">• Tramo {tIdx + 1}:</strong>{' '}
+                                {obtenerDetalleTramo(tr, item)} —{' '}
+                                {esU ? (
+                                  <>
+                                    Cuello de ganso (U) [Recto {dev.altoRectoCm} cm, Ancho U {dev.anchoCurvaCm} cm, Bajada {dev.extensionFinalCm} cm] →{' '}
+                                    <strong>L. desarr.: {dev.largoDesarrolladoCm} cm</strong>
+                                  </>
+                                ) : (
+                                  <>
+                                    {dev.largoDesarrolladoCm} cm ({ang}°)
+                                  </>
+                                )}
+                                {rol.requiereRolado && (
+                                  <span className="ml-1 inline-block bg-amber-100 text-amber-800 px-1 rounded text-[9px] font-bold">
+                                    Rolado
+                                  </span>
+                                )}
+                              </p>
+                            );
+                          })}
+                          {(() => {
+                            const totDev = calcularDesarrolloTotalTramos(tramos);
+                            return (
+                              <p className="text-blue-700 font-semibold">
+                                • Largo Total Desarrollado: {totDev.totalCm} cm ({totDev.totalM} m).
+                              </p>
+                            );
+                          })()}
+                        </div>
                       ) : (
                         <p>
                           <strong className="text-slate-900">• Estructura Principal:</strong> Tubo Calibre {item.calibre || 14} Ø {item.diametro || 4}".

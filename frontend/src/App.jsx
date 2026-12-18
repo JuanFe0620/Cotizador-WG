@@ -11,6 +11,7 @@ import Galeria from './components/Galeria/Galeria';
 import PanelAdmin from './components/Admin/PanelAdmin';
 import HistorialCotizaciones from './components/Historial/HistorialCotizaciones';
 import { calcularCostosBrazoParametrico } from './utils/costeoBrazos';
+import { calcularDesarrolloTramo, calcularRoladoTramos, esTramoCuelloGanso, obtenerAnguloTramo } from './utils/geometriaTubos';
 import { useAuth } from './context/AuthContext';
 import ModalMiPerfil from './components/Perfil/ModalMiPerfil';
 
@@ -304,7 +305,18 @@ export default function App() {
         detallesAccesorios: {},
         cantidadesAcc: {},
         tramos: esPosteOBrazo 
-          ? (prev.tramos?.length > 0 ? prev.tramos : [{ id: Date.now(), alto: categoriaSel === 'brazos' ? 60 : 150, tuboId: '', forma: 'redondo' }])
+          ? (prev.tramos?.length > 0 ? prev.tramos : [{
+              id: Date.now(),
+              alto: categoriaSel === 'brazos' ? 60 : 150,
+              longitud: categoriaSel === 'brazos' ? 60 : 150,
+              angulo: categoriaSel === 'brazos' ? 0 : 90,
+              tipoCurva: 'angulo',
+              altoRectoCm: categoriaSel === 'brazos' ? 60 : 150,
+              anchoCurvaCm: 30,
+              extensionFinalCm: 0,
+              tuboId: '',
+              forma: 'redondo'
+            }])
           : []
       };
 
@@ -385,11 +397,22 @@ export default function App() {
     }
 
     // Normalización de tramos
-    const tramosFiltrados = esGabinete ? [] : (paramsUnificados.tramos || []).map(t => ({
-      ...t,
-      tuboId: t.tuboId || t.tubo_id || '',
-      alto: Number(t.alto || t.longitud || 0)
-    }));
+    const tramosFiltrados = esGabinete ? [] : (paramsUnificados.tramos || []).map(t => {
+      const esU = !esBrazo && esTramoCuelloGanso(t);
+      const dev = calcularDesarrolloTramo(t);
+      return {
+        ...t,
+        tuboId: t.tuboId || t.tubo_id || '',
+        alto: Number(t.alto || t.longitud || dev.altoRectoCm || 0),
+        longitud: Number(t.alto || t.longitud || dev.altoRectoCm || 0),
+        tipoCurva: esU ? 'cuello_ganso' : 'angulo',
+        angulo: esU ? 180 : obtenerAnguloTramo(t, esBrazo),
+        altoRectoCm: esU ? dev.altoRectoCm : dev.largoDesarrolladoCm,
+        anchoCurvaCm: esU ? dev.anchoCurvaCm : 0,
+        extensionFinalCm: esU ? dev.extensionFinalCm : 0,
+        largoDesarrolladoCm: dev.largoDesarrolladoCm
+      };
+    });
     
     // Filtrado de accesorios
     const rawAccs = paramsUnificados.accesoriosSeleccionados || [];
@@ -452,6 +475,10 @@ export default function App() {
       ? calcularCostosBrazoParametrico(paramsParaBackend, tubos, bujes, nivelPrecio)
       : null;
 
+    const roladoLocal = !esGabinete
+      ? calcularRoladoTramos(tramosFiltrados, esBrazo)
+      : { itemsRolado: [], costoRoladoTotal: 0 };
+
     let costoEstructuraLocal = 0;
     if (esBrazo && desgloseLocalBrazo) {
       costoEstructuraLocal = desgloseLocalBrazo.costoTubosVenta;
@@ -459,7 +486,7 @@ export default function App() {
       tramosFiltrados.forEach(tramo => {
         const tuboObj = tubos.find(t => String(t.id) === String(tramo.tuboId));
         const precioMetro = tuboObj ? Number(tuboObj.precio_metro || (tuboObj.precio_tira_6m / 6) || tuboObj.precio || 0) : 15000;
-        const metros = (Number(tramo.alto) || 0) / 100;
+        const metros = calcularDesarrolloTramo(tramo).largoDesarrolladoM;
         costoEstructuraLocal += precioMetro * metros;
       });
     }
@@ -469,9 +496,10 @@ export default function App() {
           desgloseLocalBrazo.costoBujesYPlatinasTotal +
           desgloseLocalBrazo.costoVarillaVenta +
           desgloseLocalBrazo.costoSoldaduraVenta +
-          desgloseLocalBrazo.costoAdicionalesBrazo
+          desgloseLocalBrazo.costoAdicionalesBrazo +
+          roladoLocal.costoRoladoTotal
         )
-      : 0;
+      : roladoLocal.costoRoladoTotal;
 
     accsValidos.forEach(accId => {
       const accObj = accesorios.find(a => String(a.id) === String(accId));
@@ -501,6 +529,15 @@ export default function App() {
     let accesoriosListaFinal = Array.isArray(dataServidor?.accesorios_lista)
       ? dataServidor.accesorios_lista.map(a => ({ ...a }))
       : [];
+
+    // Si el servidor no respondió (fallback local), incluir los ítems de rolado calculados localmente
+    if (!dataServidor && roladoLocal.itemsRolado.length > 0) {
+      roladoLocal.itemsRolado.forEach(itemR => {
+        if (!accesoriosListaFinal.some(a => String(a.id || '') === itemR.id)) {
+          accesoriosListaFinal.push(itemR);
+        }
+      });
+    }
 
     if (esBrazo) {
       // Si el servidor no devolvió lista (ej. modo offline), construir lista base con bujes seleccionados

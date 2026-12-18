@@ -248,7 +248,7 @@ export function extraerPerfilYDimensionesTubo(tramo = {}, tubosLista = [], param
 /**
  * Genera una geometría de un solo tubo continuo cuadrado o rectangular a lo largo de un CurvePath.
  */
-function crearTuboPrismaticoContinuo(path, segments = 120, anchoM = 0.04, profundidadM = 0.04) {
+export function crearTuboPrismaticoContinuo(path, segments = 120, anchoM = 0.04, profundidadM = 0.04) {
   const puntos = path.getSpacedPoints(segments);
   const numPuntos = puntos.length;
   const tangentes = [];

@@ -44,12 +44,13 @@ export function construirCotas({ limitesTramos = [], scene, params = {} }) {
 
   const offsetX = 0.55;
 
-  // 1. COTAS DE ALTURA Y DIÁMETRO POR TRAMO
+  // 1. COTAS DE ALTURA, DIÁMETRO, ÁNGULO Y CUELLO DE GANSO POR TRAMO
   limitesTramos.forEach((tramo, idx) => {
     const yInferior = tramo.inferior;
     const ySuperior = tramo.superior;
     const alturaTramoM = ySuperior - yInferior;
     const diametroCm = (tramo.diametroM * 100).toFixed(1);
+    const pFin = tramo.puntoFin || new THREE.Vector3(0, ySuperior, 0);
 
     const p1 = new THREE.Vector3(offsetX, yInferior, 0);
     const p2 = new THREE.Vector3(offsetX, ySuperior, 0);
@@ -57,18 +58,42 @@ export function construirCotas({ limitesTramos = [], scene, params = {} }) {
     grupoCotas.add(crearLineaCota(new THREE.Vector3(offsetX - 0.04, yInferior, 0), new THREE.Vector3(offsetX + 0.04, yInferior, 0), 0x60a5fa));
     grupoCotas.add(crearLineaCota(new THREE.Vector3(offsetX - 0.04, ySuperior, 0), new THREE.Vector3(offsetX + 0.04, ySuperior, 0), 0x60a5fa));
 
-    const spriteAltura = crearTextoSprite(`H${idx + 1}: ${alturaTramoM.toFixed(2)}m`, '#60a5fa');
+    const textoTramo = tramo.tipoCurva === 'cuello_ganso'
+      ? `T${idx + 1} U: ${(tramo.largoDesarrolladoCm || 0)}cm`
+      : `T${idx + 1}: ${alturaTramoM.toFixed(2)}m (${tramo.angulo ?? 90}°)`;
+    const spriteAltura = crearTextoSprite(textoTramo, '#60a5fa');
     spriteAltura.position.set(offsetX + 0.35, (yInferior + ySuperior) / 2, 0);
     grupoCotas.add(spriteAltura);
 
     const rad = tramo.diametroM / 2;
-    const pD1 = new THREE.Vector3(-rad, ySuperior, 0);
-    const pD2 = new THREE.Vector3(rad, ySuperior, 0);
+    const pD1 = new THREE.Vector3(pFin.x - rad, pFin.y, 0);
+    const pD2 = new THREE.Vector3(pFin.x + rad, pFin.y, 0);
     grupoCotas.add(crearLineaCota(pD1, pD2, 0xf59e0b));
 
     const spriteDiam = crearTextoSprite(`Ø ${diametroCm} cm`, '#f59e0b');
-    spriteDiam.position.set(0, ySuperior + 0.12, 0);
+    spriteDiam.position.set(pFin.x, pFin.y + 0.12, 0);
     grupoCotas.add(spriteDiam);
+
+    if (tramo.tipoCurva === 'cuello_ganso' && tramo.anchoCurvaCm > 0) {
+      const anchoM = tramo.anchoCurvaCm / 100;
+      const yApex = ySuperior + 0.06;
+      const xIni = tramo.puntoInicio ? tramo.puntoInicio.x : 0;
+      grupoCotas.add(crearLineaCota(new THREE.Vector3(xIni, yApex, 0), new THREE.Vector3(xIni + anchoM, yApex, 0), 0x818cf8));
+      const spriteU = crearTextoSprite(`Ancho U: ${tramo.anchoCurvaCm} cm`, '#818cf8');
+      spriteU.position.set(xIni + anchoM / 2, yApex + 0.14, 0);
+      grupoCotas.add(spriteU);
+
+      if (tramo.extensionFinalCm > 0) {
+        const extM = tramo.extensionFinalCm / 100;
+        const xBajada = xIni + anchoM + 0.14;
+        const yBajadaIni = pFin.y + extM;
+        const yBajadaFin = pFin.y;
+        grupoCotas.add(crearLineaCota(new THREE.Vector3(xBajada, yBajadaIni, 0), new THREE.Vector3(xBajada, yBajadaFin, 0), 0x38bdf8));
+        const spriteBajada = crearTextoSprite(`Bajada: ${tramo.extensionFinalCm} cm`, '#38bdf8');
+        spriteBajada.position.set(xBajada + 0.36, (yBajadaIni + yBajadaFin) / 2, 0);
+        grupoCotas.add(spriteBajada);
+      }
+    }
   });
 
   // 2. MEDIDA 3D DE LA BASE (Ubicada a la izquierda)

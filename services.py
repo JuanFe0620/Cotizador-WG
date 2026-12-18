@@ -3,7 +3,12 @@ import models
 from sqlalchemy.orm import Session
 
 from pricing_laminas import obtener_precio_cm2_lamina, calcular_area_gabinete_m2
-from pricing_tubos import calcular_area_postes, calcular_desglose_brazo_parametrico
+from pricing_tubos import (
+    calcular_area_postes,
+    calcular_desglose_brazo_parametrico,
+    calcular_longitud_desarrollada_tramo_cm,
+    calcular_rolado_tramos,
+)
 from pricing_accesorios import calcular_costo_accesorios_bd
 from pricing_complementos import calcular_costo_complementos_bd
 from pricing_totems import calcular_precio_totem
@@ -39,29 +44,32 @@ def calcular_item_cotizacion(categoria: str, params: dict, nivel_precio: int, db
         params.pop("complementos", None)
         desglose_brazo = calcular_desglose_brazo_parametrico(params, db)
 
+    lista_rolado_tubos = []
     if cat_lower in ["postes", "brazos"] or es_brazo:
         tramos = params.get("tramos", [])
         area_tubo_m2, costo_material, diametro_tubo_principal = calcular_area_postes(
             tramos, db, params if es_brazo else None
         )
+        lista_rolado_tubos = calcular_rolado_tramos(tramos, es_brazo=es_brazo)
+        desarrollo_total_tramos_cm = sum(calcular_longitud_desarrollada_tramo_cm(t) for t in (tramos or []))
         if es_brazo and desglose_brazo:
             area_tubo_m2 += desglose_brazo["area_varilla_m2"]
             t_brazo = desglose_brazo["tipo_brazo"]
             if t_brazo in ["T", "T_BILATERAL"]:
-                med_total = int(desglose_brazo["longitud_saliente_cm"] + desglose_brazo["longitud_travesano_cm"])
+                med_total = int(round(desarrollo_total_tramos_cm + desglose_brazo["longitud_travesano_cm"]))
                 medidas_texto = (
                     f"Brazo T: Saliente {int(desglose_brazo['longitud_saliente_cm'])} cm + "
                     f"Travesaño {int(desglose_brazo['longitud_travesano_cm'])} cm ({med_total} cm)"
                 )
             elif desglose_brazo["pie_amigo_activo"]:
                 medidas_texto = (
-                    f"{int(desglose_brazo['longitud_saliente_cm'])} cm + "
+                    f"{round(desarrollo_total_tramos_cm, 1):g} cm + "
                     f"Pie de Amigo {desglose_brazo['longitud_varilla_cm']:.1f} cm"
                 )
             else:
-                medidas_texto = f"{int(params.get('alto', 150))} cm"
+                medidas_texto = f"{round(desarrollo_total_tramos_cm or float(params.get('alto') or 150), 1):g} cm"
         else:
-            medidas_texto = f"{int(params.get('alto', 150))} cm"
+            medidas_texto = f"{round(desarrollo_total_tramos_cm or float(params.get('alto') or 150), 1):g} cm"
     else:
         alto_cm = float(params.get("alto") or params.get("alto_cm") or 100)
         ancho_cm = float(params.get("ancho") or params.get("ancho_cm") or 50)
@@ -94,6 +102,8 @@ def calcular_item_cotizacion(categoria: str, params: dict, nivel_precio: int, db
         a_id = a.get("id") if isinstance(a, dict) else a
         if a_id and str(a_id).strip().lower() not in valores_invalidos:
             a_lower = str(a_id).strip().lower()
+            if "rolado_tramo" in a_lower:
+                continue
             if es_brazo and ("caperuza" in a_lower or "cubre-anclaje" in a_lower or "videoportero" in a_lower):
                 continue
             if a_id not in acc_ids_manuales:
@@ -284,7 +294,7 @@ def calcular_item_cotizacion(categoria: str, params: dict, nivel_precio: int, db
 
     # D. Unificar componentes (SOLO UNA VEZ)
     area_acc_m2 += area_comp_m2
-    lista_todos_componentes = lista_acc_base + lista_bujes_base + lista_extras_brazo + lista_complementos_base
+    lista_todos_componentes = lista_acc_base + lista_bujes_base + lista_extras_brazo + lista_rolado_tubos + lista_complementos_base
 
     accesorios_venta = []
     costo_accesorios_total_venta = 0.0
@@ -293,13 +303,14 @@ def calcular_item_cotizacion(categoria: str, params: dict, nivel_precio: int, db
         nom_lower = str(item.get("nombre", "")).lower()
         id_lower = str(item.get("id", "")).lower()
         
-        # RESPETAR PRECIO FIJO EN BUJES, ROSETAS, BASES, SOLDADURAS Y ACCESORIOS FIJOS
+        # RESPETAR PRECIO FIJO EN BUJES, ROSETAS, BASES, SOLDADURAS, ROLADO Y ACCESORIOS FIJOS
         es_fijo_o_buje = (
             item.get("es_fijo", False) or 
             "buje" in nom_lower or "buje" in id_lower or 
             "roseta" in nom_lower or "roseta" in id_lower or 
             "base" in nom_lower or "escualizable" in nom_lower or
-            "cubo" in nom_lower or "soldadura" in nom_lower
+            "cubo" in nom_lower or "soldadura" in nom_lower or
+            "rolado" in nom_lower or "rolado" in id_lower
         )
 
         if es_fijo_o_buje:
@@ -458,6 +469,8 @@ def calcular_item_cotizacion(categoria: str, params: dict, nivel_precio: int, db
 
     precio_venta_final = costo_material_venta + costo_pintura_venta + costo_accesorios_venta
 
+    costo_rolado_total = round(sum(r.get("total_item", 0) for r in lista_rolado_tubos))
+
     respuesta = {
         "costo_base": round(costo_material + costo_pintura_base, 2),
         "costoEstructura": costo_material_venta,
@@ -467,6 +480,7 @@ def calcular_item_cotizacion(categoria: str, params: dict, nivel_precio: int, db
         "costo_pintura_venta": costo_pintura_venta,
         "costoAccesorios": costo_accesorios_venta,
         "costo_accesorios_venta": costo_accesorios_venta,
+        "costoRolado": costo_rolado_total,
         "precio_venta": precio_venta_final,
         "total": precio_venta_final,
         "area_m2": round(area_pintable_real, 2),

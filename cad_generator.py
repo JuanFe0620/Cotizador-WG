@@ -1,9 +1,11 @@
 import json
+import math
 import os
 import zipfile
 from datetime import datetime
 from io import BytesIO
 from typing import Any, Dict, List, Optional
+from pricing_tubos import calcular_longitud_desarrollada_tramo_cm, es_tramo_cuello_ganso, tramo_requiere_rolado
 
 
 def find_by_id(items: List[Dict[str, Any]], item_id: Any) -> Optional[Dict[str, Any]]:
@@ -40,33 +42,43 @@ def build_plano_data(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     if categoria in ["postes", "brazos"]:
         tramos = params.get("tramos", []) or []
-        total_altura_cm = sum((float(tramo.get("alto", 0)) or 0) for tramo in tramos)
+        es_brazo_cat = categoria == "brazos"
+        total_altura_cm = sum(calcular_longitud_desarrollada_tramo_cm(tramo) for tramo in tramos)
         total_altura_m = total_altura_cm / 100
-        plan["geometry"]["altura_total_cm"] = total_altura_cm
+        plan["geometry"]["altura_total_cm"] = round(total_altura_cm, 2)
         plan["geometry"]["altura_total_m"] = round(total_altura_m, 3)
 
         detailed_tramos = []
         tubo_total_m = 0.0
         for tramo in tramos:
             tubo = find_by_id(tubos, tramo.get("tuboId"))
-            altura_cm = float(tramo.get("alto", 0)) or 0
-            altura_m = altura_cm / 100
+            largo_desarrollado_cm = calcular_longitud_desarrollada_tramo_cm(tramo)
+            largo_desarrollado_m = largo_desarrollado_cm / 100
             diametro_pulg = tubo.get("diametro_pulg") if tubo else None
             ancho_cm = tubo.get("ancho_cm") if tubo else None
             alto_cm = tubo.get("alto_cm") if tubo else None
             forma = tramo.get("forma", "redondo")
+            es_u = es_tramo_cuello_ganso(tramo)
+            requiere_rolado, motivo_rolado = tramo_requiere_rolado(tramo, es_brazo=es_brazo_cat)
 
-            length_m = altura_m
-            tubo_total_m += length_m
+            tubo_total_m += largo_desarrollado_m
             detailed_tramos.append({
-                "alto_cm": altura_cm,
-                "alto_m": round(altura_m, 4),
+                "alto_cm": float(tramo.get("alto") or tramo.get("altoRectoCm") or 0),
+                "alto_m": round(largo_desarrollado_m, 4),
+                "tipo_curva": "cuello_ganso" if es_u else "angulo",
+                "angulo": tramo.get("angulo", 0 if es_brazo_cat else 90),
+                "ancho_curva_cm": float(tramo.get("anchoCurvaCm") or 0) if es_u else 0,
+                "alto_recto_cm": float(tramo.get("altoRectoCm") or tramo.get("alto") or 0) if es_u else 0,
+                "extension_final_cm": float(tramo.get("extensionFinalCm") or 0) if es_u else 0,
+                "largo_desarrollado_cm": round(largo_desarrollado_cm, 2),
+                "requiere_rolado": requiere_rolado,
+                "motivo_rolado": motivo_rolado,
                 "forma": forma,
                 "tubo": tubo or {},
                 "diametro_pulg": diametro_pulg,
                 "ancho_cm": ancho_cm,
                 "alto_cm_cuadrado": alto_cm,
-                "largo_consumido_m": round(length_m, 4),
+                "largo_consumido_m": round(largo_desarrollado_m, 4),
             })
 
         plan["geometry"]["tubo_total_m"] = round(tubo_total_m, 4)
